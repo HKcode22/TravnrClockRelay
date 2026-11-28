@@ -1,0 +1,181 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
+const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr",PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
+const TARGET="a".repeat(40),HEAD="c".repeat(40),MERGED="d".repeat(40),TREE="e".repeat(40);
+const scope={mode:RELAY_CUTOVER_APPLY,targetMainSha:TARGET,headSha:HEAD,prNumber:32,ciRunId:8000};
+function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDelayMs=0,finalMergeReadDelayMs=0}={}){
+ let clock=Date.parse("2026-11-28T20:00:00Z"),ready=false,quietReads=0,sleeps=0,mergeReads=0;
+ if(fault==="nonfiniteClock")clock=NaN;
+ const writes=[],calls=[],state={merged,main:merged?MERGED:RELAY_OLD_MAIN};
+ const t={P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED:"false",P6_PRIVATE_POST_PARENT_ENABLED:"false",P6_NONPAID_SOURCE_SCHEDULE_ENABLED:"false",
+  P6_PHASE5B_RUNTIME_EXECUTABLE_SHA:TARGET,P5_PRIMARY_FIDS_EXPIRY_APPROVED_MAIN_SHA:TARGET,P7_EXPIRY_APPROVED_MAIN_SHA:TARGET,
+  P5_PRIMARY_FIDS_EXPIRY_ENABLED:"true",P5_PRIMARY_FIDS_BACKSTOP_ENABLED:"true",P6_FULL_RETENTION_BACKSTOP_ENABLED:"true",P7_EXPIRY_ENABLED:"true",
+  P5_PRIMARY_FIDS_EXPIRY_APPROVAL:"APPLY_REVIEWED_PRIMARY_FIDS_EXPIRY_ONLY_NO_PROVIDER",P6_PRIVATE_EPOCH_EXPIRY_MODE:"APPLY_DUE_ONLY",
+  P6_PRIVATE_EPOCH_EXPIRY_APPROVAL:"APPLY_REVIEWED_PRIVATE_EPOCH_EXPIRY_ONLY_NO_PROVIDER",P7_EXPIRY_APPROVAL:"APPLY_P7_DUE_ONLY_NO_PROVIDER"};
+ const r={TRAVNR_RELAY_MODE:"MULTI_LANE",TRAVNR_RELAY_PRIMARY_ENABLED:"1",TRAVNR_RELAY_ROLLING_ENABLED:"1",TRAVNR_RELAY_ROLLING_ROUTE:"INDEPENDENT_WAKE",
+  TRAVNR_RELAY_FULL_RETENTION_APPROVED:"1",TRAVNR_APPROVED_TARGET_MAIN_SHA:TARGET,[PIN]:RELAY_OLD_MAIN,TRAVNR_TARGET_FORWARD_ENV_READY:"1"};
+ const tables=new Map([
+  ["repos/"+T+"/actions/variables",t],["repos/"+T+"/environments/phase6-protected-runtime/variables",{}],
+  ["repos/"+R+"/actions/variables",r],
+  ["repos/"+R+"/environments/travnr-target-forward/variables",overrides?{[PIN]:RELAY_OLD_MAIN}:{}],
+  ["repos/"+R+"/environments/travnr-cron-audit/variables",overrides?{[PIN]:RELAY_OLD_MAIN}:{}]
+ ]);
+ if(fault==="paid")t.P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED="true";
+ if(fault==="legacy")t.P5_POST_AUTO_DISPATCH_ENABLED="true";
+ if(fault==="prep")t.P6_NONPAID_SOURCE_SCHEDULE_ENABLED="true";
+ if(fault==="targetPin")t.P7_EXPIRY_APPROVED_MAIN_SHA=HEAD;
+ if(fault==="targetOverride")tables.get("repos/"+T+"/environments/phase6-protected-runtime/variables").P6_PRIVATE_POST_PARENT_ENABLED="true";
+ if(fault==="relayPin")r.TRAVNR_APPROVED_TARGET_MAIN_SHA=HEAD;
+ if(fault==="relayRoute")r.TRAVNR_RELAY_ROLLING_ROUTE="DIRECT_TICK";
+ if(fault==="missingPin")delete r[PIN];
+ if(fault==="unexpectedPin")r[PIN]=HEAD;
+ if(fault==="environmentPin")tables.get("repos/"+R+"/environments/travnr-target-forward/variables")[PIN]=HEAD;
+ const pr=()=>({number:32,state:state.merged?"closed":"open",merged:state.merged,draft:!ready,
+  head:{sha:fault==="prHead"?TARGET:HEAD,repo:{full_name:R}},base:{sha:fault==="prBase"?HEAD:RELAY_OLD_MAIN,ref:"main",repo:{full_name:R}},merge_commit_sha:state.merged?MERGED:null});
+ const gh=async args=>{
+  calls.push(args);if(fault==="slow")clock+=1000;
+  if(args[0]==="api"&&args[2]==="GET")clock+=getDelayMs;
+  if(args[0]==="pr"){
+   writes.push(args);
+   if(args[1]==="ready"){ready=true;return null;}
+   assert.deepEqual(args,["pr","merge","32","-R",R,"--merge","--match-head-commit",HEAD]);
+   state.merged=true;state.main=MERGED;
+   if(fault==="mergeUnknown")throw Error("unknown acknowledgement");
+   if(fault==="targetChangedAfterMerge")t.P6_PRIVATE_POST_PARENT_ENABLED="true";
+   return null;
+  }
+  assert.equal(args[0],"api");
+  const method=args[2],path=args[3];
+  if(method==="PATCH"){
+   writes.push(args);const base=path.slice(0,path.lastIndexOf("/")),name=path.slice(path.lastIndexOf("/")+1);
+   assert.equal(name,PIN);assert(base.startsWith("repos/"+R+"/"));assert(tables.get(base)&&Object.hasOwn(tables.get(base),PIN));
+   assert.deepEqual(args.slice(4),["-f","name="+PIN,"-f","value="+MERGED]);
+   tables.get(base)[PIN]=MERGED;
+   if(writes.filter(x=>x[2]==="PATCH").length===1){
+    clock+=firstPatchDelayMs;
+    if(fault==="backwardAfterPatch")clock--;
+    if(fault==="nonfiniteAfterPatch")clock=NaN;
+   }
+   if(fault==="pinUnknown"&&writes.filter(x=>x[2]==="PATCH").length===1)throw Error("unknown write response");
+   return null;
+  }
+  assert.equal(method,"GET");
+  if(path==="user")return {login:fault==="owner"?"other":"HKcode22"};
+  if(path==="repos/"+R)return {allow_merge_commit:fault!=="mergeDisabled"};
+  if(path==="repos/"+T+"/git/ref/heads/main")return {object:{sha:TARGET}};
+  if(path==="repos/"+R+"/git/ref/heads/main")return {object:{sha:state.main}};
+  if(path==="repos/"+T+"/pulls/985")return {merged:fault!=="targetUnmerged",state:fault==="targetUnmerged"?"open":"closed",merge_commit_sha:TARGET};
+  if(path==="repos/"+R+"/pulls/32")return pr();
+  if(path==="repos/"+R+"/git/commits/"+HEAD)return {sha:HEAD,tree:{sha:TREE}};
+  if(path==="repos/"+R+"/git/commits/"+MERGED){
+   mergeReads++;
+   if(mergeReads===2){
+    clock+=finalMergeReadDelayMs;
+    if(fault==="backwardBeforePatch")clock--;
+    if(fault==="nonfiniteBeforePatch")clock=Infinity;
+   }
+   return {sha:MERGED,tree:{sha:fault==="tree"?HEAD:TREE},parents:[{sha:RELAY_OLD_MAIN},{sha:fault==="parents"?TARGET:HEAD}]};
+  }
+  if(path==="repos/"+R+"/actions/runs/8000")return {id:8000,path:".github/workflows/external-clock.yml",head_sha:fault==="ciHead"?TARGET:HEAD,event:"pull_request",run_attempt:1,status:"completed",conclusion:fault==="ciFailure"?"failure":"success"};
+  if(path==="repos/"+R+"/actions/runs/8000/jobs?filter=latest&per_page=100")return {total_count:4,jobs:["offline-tests","independent-pulse","target-forward","independent-wake"].map((name,i)=>({id:8100+i,name,run_id:8000,head_sha:HEAD,run_attempt:1,status:"completed",conclusion:i===0||fault==="ciPaid"&&i===2?"success":"skipped",steps:i===0?[{name:fault==="ciStep"?"not the tested command":RELAY_CUTOVER_TEST_STEP,status:"completed",conclusion:"success"}]:[]}))};
+  if(path.includes("/variables?")){
+   const base=path.split("?")[0],v=tables.get(base);assert(v,"known variable scope");
+   const variables=Object.entries(v).map(([name,value])=>({name,value}));
+   return {total_count:variables.length+(fault==="variablePage"?1:0),variables};
+  }
+  if(path.includes("?branch=main&status=")){
+   quietReads++;const status=new URL("https://api.github.com/"+path).searchParams.get("status");
+   const active=fault==="active"||fault==="activeOnce"&&quietReads===1;
+   return {total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status}]:[]};
+  }
+  throw Error("Unknown mock command");
+ };
+ const deps={gh,now:()=>clock,sleep:async ms=>{sleeps++;clock+=ms;}};
+ return {run:(mode=scope.mode)=>runOwnerRetentionRelayCutover({...scope,mode},deps),writes,calls,tables,state,sleeps:()=>sleeps};
+}
+test("owner merges exact tested relay then updates only existing executable pins",async()=>{
+ const f=fixture(),r=await f.run();assert.equal(r.relayMainSha,MERGED);assert.equal(r.variableUpdates,3);assert.equal(r.paidRouteChanges,0);
+ assert.equal(r.providerCalls,0);assert.equal(r.databaseWrites,0);assert.equal(r.workflowDispatches,0);assert.equal(r.cancelledRuns,0);assert.equal(r.actualNextRetentionExecutionVerified,false);
+ assert.equal(f.writes.filter(x=>x[0]==="pr"&&x[1]==="merge").length,1);
+ assert.equal(f.writes.filter(x=>x[2]==="PATCH").length,3);
+});
+test("absent environment pin overrides remain absent",async()=>{
+ const f=fixture("",{overrides:false}),r=await f.run();assert.equal(r.variableUpdates,1);
+ assert.equal(f.writes.filter(x=>x[2]==="PATCH").length,1);
+});
+for(const fault of ["owner","ciHead","ciFailure","ciPaid","ciStep","prHead","prBase","targetUnmerged","paid","legacy","prep","targetPin","targetOverride","relayPin","relayRoute","missingPin","unexpectedPin","environmentPin","variablePage","activePage","mergeDisabled"])
+ test("premerge "+fault+" holds before any mutation",async()=>{const f=fixture(fault);await assert.rejects(f.run(),/HOLD_RETENTION_RELAY_CUTOVER_/);assert.equal(f.writes.length,0);});
+test("active relay/paid child waits read-only then holds without cancellation",async()=>{
+ const f=fixture("active");await assert.rejects(f.run(),/ACTIVE_WORK_NO_CANCEL/);assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
+});
+test("quiet wait renews pins and does not cancel admitted work",async()=>{
+ const f=fixture("activeOnce"),r=await f.run();assert.equal(r.relayMainSha,MERGED);assert.equal(f.sleeps(),1);
+ assert(f.calls.filter(x=>x[3]==="repos/"+T+"/pulls/985").length>=4);
+});
+for(const fault of ["tree","parents","targetChangedAfterMerge"])
+ test("postmerge "+fault+" never changes executable pins",async()=>{
+  const f=fixture(fault);await assert.rejects(f.run(),/HOLD_RETENTION_RELAY_CUTOVER_/);
+  assert.equal(f.writes.filter(x=>x[1]==="merge").length,1);assert.equal(f.writes.filter(x=>x[2]==="PATCH").length,0);
+ });
+test("unknown merge response requires exact merged recovery, never another merge",async()=>{
+ const f=fixture("mergeUnknown");await assert.rejects(f.run(),/MERGE_RESULT_UNKNOWN_USE_EXACT_RECOVERY/);
+ assert.equal(f.writes.filter(x=>x[1]==="merge").length,1);assert.equal(f.writes.filter(x=>x[2]==="PATCH").length,0);
+ await assert.rejects(f.run(),/OPEN_RELEASE_REQUIRED_NO_REPLAY/);
+ const r=await f.run(RELAY_CUTOVER_RECOVER);assert.equal(r.mergeAttempted,false);assert.equal(r.variableUpdates,3);
+ assert.equal(f.writes.filter(x=>x[1]==="merge").length,1);
+});
+test("unknown pin acknowledgement is reconciled by exact readback before remaining pins",async()=>{
+ const f=fixture("pinUnknown");await assert.rejects(f.run(),/PIN_WRITE_UNKNOWN_USE_EXACT_RECOVERY/);
+ const first=f.writes.find(x=>x[2]==="PATCH")[3];
+ const r=await f.run(RELAY_CUTOVER_RECOVER);assert.equal(r.variableUpdates,2);
+ assert.equal(f.writes.filter(x=>x[2]==="PATCH"&&x[3]===first).length,1);
+});
+test("already merged recovery converges only the remaining old pin and never merges",async()=>{
+ const f=fixture("",{merged:true});
+ f.tables.get("repos/"+R+"/actions/variables")[PIN]=MERGED;
+ f.tables.get("repos/"+R+"/environments/travnr-cron-audit/variables")[PIN]=MERGED;
+ const r=await f.run(RELAY_CUTOVER_RECOVER);assert.equal(r.variableUpdates,1);assert.equal(r.mergeAttempted,false);
+ assert.equal(f.writes.length,1);assert.match(f.writes[0][3],/travnr-target-forward/);
+ const second=await f.run(RELAY_CUTOVER_RECOVER);assert.equal(second.variableUpdates,0);assert.equal(f.writes.length,1);
+});
+test("slow GETs cannot use an expired recovery census for any pin write",async()=>{
+ const f=fixture("",{merged:true,getDelayMs:30000});
+ await assert.rejects(f.run(RELAY_CUTOVER_RECOVER),/HOLD_RETENTION_RELAY_CUTOVER_PIN_CENSUS_STALE$/);
+ assert.equal(f.writes.length,0);
+});
+test("the recovery census covers final merge readback and permits at most 60 seconds",async()=>{
+ const pass=fixture("",{merged:true,finalMergeReadDelayMs:60000});
+ assert.equal((await pass.run(RELAY_CUTOVER_RECOVER)).variableUpdates,3);
+ const stale=fixture("",{merged:true,finalMergeReadDelayMs:60001});
+ await assert.rejects(stale.run(RELAY_CUTOVER_RECOVER),/PIN_CENSUS_STALE$/);assert.equal(stale.writes.length,0);
+});
+test("slow first acknowledged PATCH blocks remaining pins, then exact recovery converges them",async()=>{
+ const f=fixture("",{merged:true,firstPatchDelayMs:60001});
+ await assert.rejects(f.run(RELAY_CUTOVER_RECOVER),/PIN_CENSUS_STALE$/);
+ assert.equal(f.writes.length,1);const first=f.writes[0][3];
+ assert.equal(f.tables.get("repos/"+R+"/actions/variables")[PIN],MERGED);
+ assert.equal(f.tables.get("repos/"+R+"/environments/travnr-target-forward/variables")[PIN],RELAY_OLD_MAIN);
+ const r=await f.run(RELAY_CUTOVER_RECOVER);assert.equal(r.variableUpdates,2);assert.equal(r.mergeAttempted,false);
+ assert.equal(f.writes.filter(x=>x[3]===first).length,1);
+});
+for(const fault of ["nonfiniteClock","backwardBeforePatch","nonfiniteBeforePatch"])
+ test("recovery "+fault+" holds with zero pin writes",async()=>{
+  const f=fixture(fault,{merged:true});await assert.rejects(f.run(RELAY_CUTOVER_RECOVER),/PIN_CENSUS_CLOCK$/);
+  assert.equal(f.writes.length,0);
+ });
+for(const fault of ["backwardAfterPatch","nonfiniteAfterPatch"])
+ test("recovery "+fault+" blocks every remaining pin write",async()=>{
+  const f=fixture(fault,{merged:true});await assert.rejects(f.run(RELAY_CUTOVER_RECOVER),/PIN_CENSUS_CLOCK$/);
+  assert.equal(f.writes.length,1);
+ });
+test("recovery cannot merge an open PR or accept an unrelated main",async()=>{
+ const f=fixture();await assert.rejects(f.run(RELAY_CUTOVER_RECOVER),/EXACT_MERGE_NOT_PROVEN/);assert.equal(f.writes.length,0);
+ const g=fixture("",{merged:true});g.state.main=HEAD;
+ await assert.rejects(g.run(RELAY_CUTOVER_RECOVER),/EXACT_MERGE_NOT_PROVEN/);assert.equal(g.writes.length,0);
+});
+test("workflow executes owner cutover mocks on every relevant PR path",()=>{
+ const y=readFileSync(new URL("./.github/workflows/external-clock.yml",import.meta.url),"utf8");
+ assert(y.includes("owner-retention-relay-cutover.mjs"));assert(y.includes(RELAY_CUTOVER_TEST_STEP.replace(/^Run /,"")));
+});

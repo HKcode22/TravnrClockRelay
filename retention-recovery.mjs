@@ -1,0 +1,144 @@
+/** Pure receipt review for the observed late-private-expiry incident shape.
+ * A failed deadline observation stays failed. This proves only that its
+ * acknowledged cleanup was independently read back, so a later existing
+ * due-only sweep need not be blocked by that historical observation.
+ * No I/O, authorization, retry, deletion, deadline change or provider call.
+ */
+const WORKFLOW=".github/workflows/phase5-primary-fids-expiry-no-provider.yml";
+const TITLE="P5 FULL RETENTION BACKSTOP CHILD";
+const PRIMARY_STEP="Verify exact main and execute only bounded primary FIDS expiry";
+const P7_STEP="Bounded derived research and temporary link due-only expiry";
+const fail=code=>{throw Error("HOLD_FULL_RETENTION_RECOVERY_"+code);};
+const n=x=>Number.isSafeInteger(x)&&x>=0;
+const id=x=>n(x)&&x>0;
+const sha=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
+const exactKeys=(x,keys)=>x&&typeof x==="object"&&!Array.isArray(x)&&
+ Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
+const time=x=>typeof x==="string"?Date.parse(x):NaN;
+const PRIVATE_COUNTS=["duePackets","dueIndexes","expiredHeads","foreignDuePackets","foreignDueIndexes"];
+const PRIVATE_STATUS=["observedAtUtc",...PRIVATE_COUNTS,"claims","dueOperationalMetadataPackets","deletionStopUnresolved"];
+const PRIMARY_COUNTS=["liveOriginals","eligibleOriginals","hardDueOriginals","eligibleNextHour","hardDueNextHour","unboundLiveOriginals","markedExpiredPayloadPresent","unlinkedUnexpiredPopulation","unexpiredPopulationWithoutLiveOriginal"];
+const PRIMARY_STATUS=["schema","observedAtUtc",...PRIMARY_COUNTS,"deletionStopUnresolved","providerCalls","databaseWrites","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo"];
+
+function inspectJobs(run,body,expectedSha,now){
+ if(!id(run?.id)||!sha(expectedSha)||run.head_sha!==expectedSha||run.path!==WORKFLOW||
+    run.head_branch!=="main"||run.run_attempt!==1||run.status!=="completed"||run.conclusion!=="failure"||
+    !(run.event==="schedule"||run.event==="workflow_dispatch"&&run.display_title===TITLE)||
+    !Number.isFinite(time(run.created_at))||!Number.isFinite(now)||time(run.created_at)>now)
+  fail("RUN_IDENTITY");
+ const jobs=body?.jobs;
+ if(body?.total_count!==2||!Array.isArray(jobs)||jobs.length!==2||
+    new Set(jobs.map(j=>j?.id)).size!==2||jobs.some(j=>!id(j?.id)||j.run_id!==run.id||
+     j.head_sha!==expectedSha||j.run_attempt!==1||j.status!=="completed"||
+     !Number.isFinite(time(j.started_at))||!Number.isFinite(time(j.completed_at))||
+     time(j.started_at)<time(run.created_at)||time(j.completed_at)<time(j.started_at)||time(j.completed_at)>now))
+  fail("JOB_SET");
+ const primary=jobs.find(j=>j.name==="primary-fids-expiry"),research=jobs.find(j=>j.name==="phase7-expiry");
+ if(!primary||!research||primary.conclusion!=="failure"||research.conclusion!=="success")fail("JOB_RESULT");
+ for(const [job,name,outcome] of [[primary,PRIMARY_STEP,"failure"],[research,P7_STEP,"success"]]){
+  if(!Array.isArray(job.steps)||job.steps.length<1||job.steps.length>20||
+     new Set(job.steps.map(s=>s?.number)).size!==job.steps.length||
+     job.steps.some(s=>!id(s?.number)||s.status!=="completed"||
+      !(s.name===name?s.conclusion===outcome:["success","skipped"].includes(s.conclusion))))fail("STEP_SET");
+  const selected=job.steps.filter(s=>s.name===name);
+  if(selected.length!==1)fail("STEP_IDENTITY");
+  const step=selected[0],a=time(step.started_at),z=time(step.completed_at);
+  if(!Number.isFinite(a)||!Number.isFinite(z)||a<time(job.started_at)||z<a||z>time(job.completed_at))fail("STEP_CLOCK");
+ }
+ return {primary,research,step:primary.steps.find(s=>s.name===PRIMARY_STEP)};
+}
+
+/** Select the only eligible failed job before fetching its bounded log. */
+export function selectLatePrivateExpiryPrimaryJob(run,jobs,expectedSha,now){
+ return inspectJobs(run,jobs,expectedSha,now).primary;
+}
+
+function readStepRecords(log,step){
+ if(typeof log!=="string"||log.length>2*1024*1024)fail("LOG_SCOPE");
+ const start=time(step.started_at),end=time(step.completed_at)+1000;
+ const records=[];let exitAt=null;
+ for(const line of log.split(/\r?\n/)){
+  const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,9}Z) (.*)$/.exec(line);
+  if(!m)continue;
+  const at=time(m[1]),value=m[2];
+  if(!Number.isFinite(at)||at<start||at>=end)continue;
+  if(value.startsWith("{")){
+   let receipt;try{receipt=JSON.parse(value);}catch{fail("RECEIPT_JSON");}
+   records.push({at,receipt});
+  }
+  if(value.includes("##[error]")||/^HOLD_|^Error:/.test(value)){
+   if(value!=="##[error]Process completed with exit code 2."||exitAt!==null)fail("UNRECOGNIZED_ERROR");
+   exitAt=at;
+  }
+ }
+ if(records.length!==2||exitAt===null||records.some(x=>x.at>exitAt)||records[0].at>records[1].at)
+  fail("RECEIPT_SET");
+ return records;
+}
+
+function verifyPrimaryNoWork(record,expectedSha,start){
+ const r=record.receipt,b=r?.before,a=r?.after;
+ if(!exactKeys(r,["providerCalls","objectDeletions","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","distinctDbActorsVerified","status","before","after","receipts","deadlineEvidenceHold","databaseWritesPossible","reviewedMainSha","primaryDeadlineProfile"])||
+    r.status!=="PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED"||r.reviewedMainSha!==expectedSha||
+    r.primaryDeadlineProfile!=="V0107_VERIFIED_FUTURE_POST_23H_MARGIN"||r.distinctDbActorsVerified!==true||
+    r.providerCalls!==0||r.objectDeletions!==0||r.backupOrPitrVerified!==false||
+    r.completeRetentionDeploymentVerified!==false||r.phase6PaidGo!==false||r.deadlineEvidenceHold!==false||
+    r.databaseWritesPossible!==false||!Array.isArray(r.receipts)||r.receipts.length!==0||
+    !exactKeys(b,PRIMARY_STATUS)||!exactKeys(a,PRIMARY_STATUS)||PRIMARY_STATUS.some(k=>a[k]!==b[k])||
+    b.schema!=="v39.phase5.primary-fids-expiry-status.v1"||PRIMARY_COUNTS.some(k=>!n(b[k]))||
+    ["eligibleOriginals","hardDueOriginals","unboundLiveOriginals","markedExpiredPayloadPresent","unlinkedUnexpiredPopulation","unexpiredPopulationWithoutLiveOriginal"].some(k=>b[k]!==0)||
+    b.deletionStopUnresolved!==false||b.providerCalls!==0||b.databaseWrites!==0||b.backupOrPitrVerified!==false||
+    b.completeRetentionDeploymentVerified!==false||b.phase6PaidGo!==false||
+    !Number.isFinite(time(b.observedAtUtc))||time(b.observedAtUtc)<start||time(b.observedAtUtc)>record.at)
+  fail("PRIMARY_NO_WORK_RECEIPT");
+ return time(a.observedAtUtc);
+}
+
+function verifyPrivateCleanup(record,expectedSha,primaryObserved){
+ const r=record.receipt,b=r?.before,a=r?.after;
+ if(!exactKeys(r,["before","dueOperationalMetadataPackets","deadlineDueObservedAtInitialRead","providerCalls","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","status","after","receipts","deadlineDueObservedDuringSweep","databaseWritesPossible","reviewedMainSha"])||
+    r.status!=="PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED"||r.reviewedMainSha!==expectedSha||
+    r.providerCalls!==0||r.backupOrPitrVerified!==false||r.completeRetentionDeploymentVerified!==false||r.phase6PaidGo!==false||
+    r.databaseWritesPossible!==true||!Array.isArray(r.receipts)||r.receipts.length<1||r.receipts.length>4||
+    [a,b].some(x=>!exactKeys(x,PRIVATE_STATUS)||PRIVATE_COUNTS.some(k=>!n(x[k]))||!n(x.claims)||x.claims>31||
+     !n(x.dueOperationalMetadataPackets)||x.dueOperationalMetadataPackets>x.duePackets||
+     x.expiredHeads>x.claims||x.expiredHeads>x.dueIndexes||x.deletionStopUnresolved!==false||
+     !Number.isFinite(time(x.observedAtUtc)))||a.claims!==b.claims||
+    ["foreignDuePackets","foreignDueIndexes"].some(k=>b[k]!==0)||
+    PRIVATE_COUNTS.some(k=>a[k]!==0)||a.dueOperationalMetadataPackets!==0||
+    r.dueOperationalMetadataPackets!==b.dueOperationalMetadataPackets||
+    time(b.observedAtUtc)<primaryObserved||time(a.observedAtUtc)<time(b.observedAtUtc)||time(a.observedAtUtc)>record.at)
+  fail("PRIVATE_CLEANUP_RECEIPT");
+ const initialHard=b.duePackets-b.dueOperationalMetadataPackets+b.dueIndexes;
+ if(r.deadlineDueObservedAtInitialRead!==(initialHard>0)||
+    typeof r.deadlineDueObservedDuringSweep!=="boolean")fail("DEADLINE_EVIDENCE");
+ const batchKeys=["runId","observedAtUtc","packets","indexRevisions","earlierIndexRevisionsRetired","claimsPreserved","remainingDuePackets","remainingExpiredHeads","hardDueAtSweep","commitAck","independentAggregateReceiptVerified"];
+ const unique=new Set();let packets=0,indexes=0,early=0,previous=time(b.observedAtUtc),remaining=b.duePackets;
+ for(const x of r.receipts){
+  const at=time(x?.observedAtUtc);
+  if(!exactKeys(x,batchKeys)||!/^P6-PRIVATE-SWEEP-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x.runId??"")||unique.has(x.runId)||
+     !Number.isFinite(at)||at<previous||at>time(a.observedAtUtc)||
+     !n(x.packets)||x.packets>128||!n(x.indexRevisions)||x.indexRevisions>1024||x.packets+x.indexRevisions===0||
+     !n(x.earlierIndexRevisionsRetired)||x.earlierIndexRevisionsRetired>x.indexRevisions||x.claimsPreserved!==b.claims||
+     !n(x.remainingDuePackets)||!n(x.remainingExpiredHeads)||x.remainingExpiredHeads>b.claims||!n(x.hardDueAtSweep)||
+     x.commitAck!==true||x.independentAggregateReceiptVerified!==true||
+     remaining>x.packets+x.remainingDuePackets)fail("BATCH_RECEIPT");
+  unique.add(x.runId);packets+=x.packets;indexes+=x.indexRevisions;early+=x.earlierIndexRevisionsRetired;
+  previous=at;remaining=x.remainingDuePackets;
+ }
+ const hardDuring=r.receipts.some(x=>x.hardDueAtSweep>0),last=r.receipts.at(-1);
+ if(r.deadlineDueObservedDuringSweep!==hardDuring||!(initialHard>0||hardDuring)||
+    r.receipts[0].hardDueAtSweep<initialHard)fail("DEADLINE_EVIDENCE");
+ if(packets<b.duePackets||indexes-early<b.dueIndexes||last.remainingDuePackets!==0||last.remainingExpiredHeads!==0)
+  fail("CLEANUP_ACCOUNTING");
+}
+
+export function verifyLatePrivateExpiryRecovery(run,jobs,log,expectedSha,now){
+ const {primary,research,step}=inspectJobs(run,jobs,expectedSha,now);
+ const records=readStepRecords(log,step);
+ const observed=verifyPrimaryNoWork(records[0],expectedSha,time(step.started_at));
+ verifyPrivateCleanup(records[1],expectedSha,observed);
+ return {priorRunId:run.id,primaryJobId:primary.id,phase7JobId:research.id,
+  completedAtUtc:new Date(Math.min(time(primary.completed_at),time(research.completed_at))).toISOString(),
+  cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false};
+}

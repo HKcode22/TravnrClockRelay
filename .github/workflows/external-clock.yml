@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    paths: ['relay.mjs','relay.test.mjs','cli.mjs','.github/workflows/external-clock.yml','isolated/independent-wake.mjs','isolated/independent-wake.test.mjs']
+    paths: ['relay.mjs','relay.test.mjs','retention-recovery.mjs','retention-recovery.test.mjs','owner-retention-relay-cutover.mjs','owner-retention-relay-cutover.test.mjs','cli.mjs','.github/workflows/external-clock.yml','isolated/independent-wake.mjs','isolated/independent-wake.test.mjs']
   workflow_dispatch:
     inputs:
       lane:
@@ -28,7 +28,7 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
-      - run: node --test relay.test.mjs isolated/independent-wake.test.mjs
+      - run: node --test relay.test.mjs retention-recovery.test.mjs owner-retention-relay-cutover.test.mjs isolated/independent-wake.test.mjs
   independent-pulse:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (inputs.lane == 'CLOCK_ONLY' || (vars.TRAVNR_RELAY_MODE == 'CLOCK_ONLY' && vars.TRAVNR_RELAY_PRIMARY_ENABLED != '1' && vars.TRAVNR_RELAY_ROLLING_ENABLED != '1' && vars.TRAVNR_EXTERNAL_LANE_COMMISSION_APPROVED != '1' && (inputs.lane == 'PRIMARY_BACKSTOP' || inputs.lane == 'ROLLING_ROOT')))
     runs-on: ubuntu-latest
