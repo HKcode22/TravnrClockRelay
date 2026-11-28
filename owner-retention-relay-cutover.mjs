@@ -11,6 +11,10 @@ export const RELAY_CUTOVER_RECOVER="RECOVER_EXACT_MERGED_RETENTION_RELAY_SUCCESS
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr";
 const PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const CI_PATH=".github/workflows/external-clock.yml";
+// Actions variable lists cap per_page at 30 for repository and environment
+// scopes. Their documented limit differs from the runs/jobs API's 100.
+// https://docs.github.com/en/rest/actions/variables
+const VARIABLE_PAGE_SIZE=30,VARIABLE_LIMIT=1000;
 export const RELAY_CUTOVER_TEST_STEP="Run node --test relay.test.mjs retention-recovery.test.mjs owner-retention-relay-cutover.test.mjs isolated/independent-wake.test.mjs";
 const ACTIVE=["queued","in_progress","waiting","requested","pending"];
 const SHA=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
@@ -26,10 +30,10 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  const vars=async(repo,environment)=>{
   const path="repos/"+repo+(environment?"/environments/"+environment:"/actions")+"/variables";
   const rows=[];let total=null;
-  for(let page=1;page<=10;page++){
-   const r=await api(path+"?per_page=100&page="+page);
-   if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||r.total_count>1000||!Array.isArray(r.variables)||
-      total!==null&&r.total_count!==total||r.variables.length!==Math.min(100,Math.max(0,r.total_count-rows.length)))fail("VARIABLE_PAGE");
+  for(let page=1;page<=Math.ceil(VARIABLE_LIMIT/VARIABLE_PAGE_SIZE);page++){
+   const r=await api(path+"?per_page="+VARIABLE_PAGE_SIZE+"&page="+page);
+   if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||r.total_count>VARIABLE_LIMIT||!Array.isArray(r.variables)||
+      total!==null&&r.total_count!==total||r.variables.length!==Math.min(VARIABLE_PAGE_SIZE,Math.max(0,r.total_count-rows.length)))fail("VARIABLE_PAGE");
    total=r.total_count;rows.push(...r.variables);if(rows.length===total)break;
   }
   if(rows.length!==total||rows.some(x=>typeof x?.name!=="string"||typeof x.value!=="string")||new Set(rows.map(x=>x.name)).size!==rows.length)fail("VARIABLE_SET");
