@@ -17,9 +17,24 @@ export const routes=Object.freeze([
  ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
  ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
  ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
- ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"ONE_FUTURE_EARLY_DRAW_AFTER_SEPARATE_PHASE6_GO"}]
-].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs)})));
+ ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"ONE_FUTURE_EARLY_DRAW_AFTER_SEPARATE_PHASE6_GO"}],
+ ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
+].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs),
+  ...(lane==="CONTROLLER_HEARTBEAT"?{cadence:"UTC_07_37_HALF_HOURLY"}:{})})));
 const id=x=>Number.isSafeInteger(x)&&x>0;
+// The target workflow's reviewed cron is 07 and 37 UTC. Allow a five-minute
+// scheduler grace, then one dispatch opportunity until the next scheduled
+// slot. History readback prevents every ten-minute relay pulse from creating
+// another health run. This is nonpaid control-plane health only.
+export function controllerHeartbeatSlot(clock){
+ const d=new Date(clock);
+ if(!Number.isFinite(d.getTime()))return null;
+ const minute=d.getUTCMinutes();
+ let slot=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),minute>=37?37:7);
+ if(minute<7)slot-=30*60000;
+ const graceEnd=slot+5*60000,next=slot+30*60000;
+ return clock>=graceEnd&&clock<next?new Date(slot).toISOString().replace(".000Z","Z"):null;
+}
 export function admitIndependentWake(e,clock){
  const from=Date.parse(e.TRAVNR_ROLLING_POLICY_FROM_UTC),until=Date.parse(e.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
  if(e.GITHUB_ACTIONS!=="true"||e.GITHUB_REPOSITORY!==RELAY||e.GITHUB_REF!=="refs/heads/main"||
@@ -62,7 +77,17 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   if(reads.some(x=>x.status==="fulfilled"&&x.value))return "ACTIVE_DEFERRED";
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
  }
- const selected=routes.filter(r=>r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
+ async function heartbeatAlreadyRan(r,slot){
+  const query=new URLSearchParams({branch:"main",created:">="+slot,per_page:"1"});
+  const x=await request("/actions/workflows/"+r.workflow+"/runs?"+query.toString());
+  if(!x.ok)throw Error("RECENT_READ");
+  const j=await x.json();
+  if(!Number.isSafeInteger(j.total_count)||j.total_count<0||!Array.isArray(j.workflow_runs))throw Error("RECENT_SHAPE");
+  return j.total_count>0||j.workflow_runs.length>0;
+ }
+ const selected=routes.filter(r=>r.cadence==="UTC_07_37_HALF_HOURLY"
+  ?controllerHeartbeatSlot(start)!==null
+  :r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  for(const r of selected){
   if(now()>=deadline-11000){out.push({lane:r.lane,status:"DEFERRED_DEADLINE"});continue;}
   // Distinct route wake, no repeat POST after timeout or bad ACK. A failed
@@ -70,6 +95,14 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   try{
    const blocked=await busy(r);
    if(blocked){out.push({lane:r.lane,status:blocked});continue;}
+   if(r.cadence==="UTC_07_37_HALF_HOURLY"){
+    const slot=controllerHeartbeatSlot(start);
+    if(!slot){out.push({lane:r.lane,status:"CADENCE_NOT_DUE"});continue;}
+    let alreadyRan;
+    try{alreadyRan=await heartbeatAlreadyRan(r,slot);}
+    catch{out.push({lane:r.lane,status:"RECENT_READ_UNAVAILABLE_DEFERRED"});continue;}
+    if(alreadyRan){out.push({lane:r.lane,status:"RECENT_RUN_DEFERRED"});continue;}
+   }
    if(now()>=deadline-11000){out.push({lane:r.lane,status:"DEFERRED_DEADLINE"});continue;}
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",{ref:"main",return_run_details:true,inputs:r.inputs});
    if(res.status!==200){out.push({lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status});continue;}
