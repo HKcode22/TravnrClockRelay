@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
 const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:20:00.000Z");
 const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:"HKcode22/TravnrClockRelay",GITHUB_REF:"refs/heads/main",
@@ -53,6 +54,20 @@ test("controller health route waits for the scheduled slot grace and preserves h
  assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T04:37:00.000Z")),null);
  assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T04:42:00.000Z")),"2026-11-25T04:37:00Z");
  assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T05:06:00.000Z")),"2026-11-25T04:37:00Z");
+});
+test("candidate-ref dispatch runs the full offline suite and live dispatch jobs stay main-only",()=>{
+ const workflow=readFileSync(new URL("../.github/workflows/external-clock.yml",import.meta.url),"utf8");
+ assert.match(workflow,/offline-tests:\s+# A dispatch to a non-main candidate ref runs only the offline suite\.[\s\S]*?if: github\.event_name != 'workflow_dispatch' \|\| github\.ref != 'refs\/heads\/main'/);
+ assert.match(workflow,/node --test relay\.test\.mjs retention-recovery\.test\.mjs owner-retention-relay-cutover\.test\.mjs isolated\/\*\.test\.mjs/);
+ const jobs=[...workflow.matchAll(/(?:^|\n)  ([a-z][a-z-]+):\n/g)];
+ for(const job of ["independent-pulse","target-forward","isolated-controller-forward","independent-wake"]){
+  const index=jobs.findIndex(match=>match[1]===job);
+  assert.notEqual(index,-1,"missing production job "+job);
+  const start=jobs[index].index;
+  const end=jobs[index+1]?.index??workflow.length;
+  const section=workflow.slice(start,end);
+  assert.match(section,/github\.ref == 'refs\/heads\/main'/,"candidate dispatch must not reach "+job);
+ }
 });
 test("an existing heartbeat for this slot suppresses only this health lane",async()=>{
  const f=fixture({heartbeatRun:true}),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
