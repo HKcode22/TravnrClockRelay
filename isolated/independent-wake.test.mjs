@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {independentWake,routes} from "./independent-wake.mjs";
-const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:20:00.000Z");
+import {controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
+const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:10:00.000Z");
 const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:"HKcode22/TravnrClockRelay",GITHUB_REF:"refs/heads/main",
  GITHUB_EVENT_NAME:"workflow_dispatch",GITHUB_RUN_ATTEMPT:"1",GITHUB_RUN_ID:"12345",GITHUB_SHA:relay,
  P6_RELAY_APPROVED_EXECUTABLE_SHA:relay,TRAVNR_RELAY_MODE:"MULTI_LANE",TRAVNR_RELAY_LANE:"ROLLING_ROOT",
@@ -51,7 +51,7 @@ test("separate executable pin, target main drift, scope, credential and policy c
  const f=fixture({drift:true});await assert.rejects(independentWake(env,{fetcher:f.fetcher,now:()=>clock}),/TARGET_MAIN_DRIFT/);assert.equal(f.calls.length,1);
 });
 test("early draw only near original six-slot clock, all other lanes unaffected",async()=>{
- const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:50:00.000Z")});
+ const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:40:00.000Z")});
  assert.equal(out.lanes.length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
 });
 
@@ -76,7 +76,7 @@ test("slow first route cannot serialize its paired independent lane; concurrency
  assert(!f.calls.some(x=>x.url.includes("/"+routes[2].workflow+"/")));
  release();
  const result=await pending;
- assert.deepEqual(result.lanes.map(x=>x.lane),routes.map(x=>x.lane));
+ assert.deepEqual(result.lanes.map(x=>x.lane),routes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT").map(x=>x.lane));
  assert.equal(f.calls.filter(x=>x.method==="POST").length,7);
 });
 test("deadline crossed during active reads prevents a POST, never retries",async()=>{
@@ -89,4 +89,42 @@ test("deadline crossed during active reads prevents a POST, never retries",async
  const result=await independentWake(env,{fetcher,now:()=>time});
  assert.equal(f.calls.filter(x=>x.method==="POST").length,0);
  assert(result.lanes.every(x=>x.status==="DEFERRED_DEADLINE"));
+});
+
+test("missed controller heartbeat is dispatched only after slot grace",async()=>{
+ const f=fixture(),at=Date.parse("2026-11-25T04:12:00.000Z");
+ const fetcher=async(url,init)=>{
+  const u=new URL(url);
+  if(init.method==="GET"&&u.searchParams.has("created"))return Response.json({total_count:0,workflow_runs:[]});
+  return f.fetcher(url,init);
+ };
+ const out=await independentWake(env,{fetcher,now:()=>at});
+ assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT")?.status,"ACK_NOT_COLLECTION_PROOF");
+});
+
+
+test("heartbeat grace honors half-hour and midnight boundaries",()=>{
+ assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T04:11:59Z")),null);
+ assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T04:12:00Z")),"2026-11-25T04:07:00Z");
+ assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T04:37:00Z")),null);
+ assert.equal(controllerHeartbeatSlot(Date.parse("2026-11-25T00:01:00Z")),"2026-11-24T23:37:00Z");
+});
+
+test("existing heartbeat and unavailable history defer only health lane",async()=>{
+ for(const fail of [false,true]){
+  const f=fixture(),at=Date.parse("2026-11-25T04:12:00Z");
+  const fetcher=async(url,init)=>{
+   const u=new URL(url);
+   if(init.method==="GET"&&u.searchParams.has("created")){
+    assert.equal(u.searchParams.get("created"),">=2026-11-25T04:07:00Z");
+    if(fail)throw Error("unavailable");
+    return Response.json({total_count:1,workflow_runs:[{id:99}]});
+   }
+   return f.fetcher(url,init);
+  };
+  const out=await independentWake(env,{fetcher,now:()=>at});
+  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,fail?"RECENT_READ_UNAVAILABLE_DEFERRED":"RECENT_RUN_DEFERRED");
+  assert(out.lanes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+ }
 });
