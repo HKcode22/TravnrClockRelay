@@ -17,9 +17,17 @@ export const routes=Object.freeze([
  ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
  ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
  ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
- ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"ONE_FUTURE_EARLY_DRAW_AFTER_SEPARATE_PHASE6_GO"}]
+ ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"ONE_FUTURE_EARLY_DRAW_AFTER_SEPARATE_PHASE6_GO"}],
+ ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
 ].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs)})));
 const id=x=>Number.isSafeInteger(x)&&x>0;
+export function controllerHeartbeatSlot(clock){
+ const d=new Date(clock);if(!Number.isFinite(d.getTime()))return null;
+ const minute=d.getUTCMinutes();
+ let slot=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),minute>=37?37:7);
+ if(minute<7)slot-=30*60000;
+ return clock>=slot+5*60000&&clock<slot+30*60000?new Date(slot).toISOString().replace(".000Z","Z"):null;
+}
 export function admitIndependentWake(e,clock){
  const from=Date.parse(e.TRAVNR_ROLLING_POLICY_FROM_UTC),until=Date.parse(e.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
  if(e.GITHUB_ACTIONS!=="true"||e.GITHUB_REPOSITORY!==RELAY||e.GITHUB_REF!=="refs/heads/main"||
@@ -62,7 +70,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   if(reads.some(x=>x.status==="fulfilled"&&x.value))return "ACTIVE_DEFERRED";
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
  }
- const selected=routes.filter(r=>r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
+ const selected=routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
  // The slowest lane no longer serializes all seven distinct workflows.
@@ -71,7 +79,18 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   try{
    const blocked=await busy(r);
    if(blocked)return {lane:r.lane,status:blocked};
+   if(r.lane==="CONTROLLER_HEARTBEAT"){
+    try{
+     const query=new URLSearchParams({branch:"main",created:">="+controllerHeartbeatSlot(start),per_page:"1"});
+     const recent=await request("/actions/workflows/"+r.workflow+"/runs?"+query);
+     if(!recent.ok)throw Error("RECENT_READ");
+     const data=await recent.json();
+     if(!Number.isSafeInteger(data.total_count)||data.total_count<0||!Array.isArray(data.workflow_runs))throw Error("RECENT_SHAPE");
+     if(data.total_count>0||data.workflow_runs.length>0)return {lane:r.lane,status:"RECENT_RUN_DEFERRED"};
+    }catch{return {lane:r.lane,status:"RECENT_READ_UNAVAILABLE_DEFERRED"};}
+   }
    if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
+   if(r.lane==="CONTROLLER_HEARTBEAT" && controllerHeartbeatSlot(now())!==controllerHeartbeatSlot(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",{ref:"main",return_run_details:true,inputs:r.inputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
    const j=await res.json(),n=j.workflow_run_id;
