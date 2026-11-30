@@ -90,6 +90,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
     }catch{return {lane:r.lane,status:"RECENT_READ_UNAVAILABLE_DEFERRED"};}
    }
    if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
+   if(r.lane==="CONTROLLER_HEARTBEAT" && controllerHeartbeatSlot(now())!==controllerHeartbeatSlot(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",{ref:"main",return_run_details:true,inputs:r.inputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
    const j=await res.json(),n=j.workflow_run_id;

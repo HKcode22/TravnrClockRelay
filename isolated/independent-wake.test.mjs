@@ -128,3 +128,17 @@ test("existing heartbeat and unavailable history defer only health lane",async()
   assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
  }
 });
+
+test("heartbeat is deferred when the original slot expires during earlier routes",async()=>{
+ const f=fixture();let time=Date.parse("2026-11-25T04:36:59Z");
+ const fetcher=async(url,init)=>{
+  const u=new URL(url);
+  if(init.method==="GET"&&u.searchParams.has("created"))return Response.json({total_count:0,workflow_runs:[]});
+  const response=await f.fetcher(url,init);
+  if(init.method==="POST"&&url.includes("phase5-source-upcoming"))time+=2000;
+  return response;
+ };
+ const out=await independentWake(env,{fetcher,now:()=>time});
+ assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
+ assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+});
