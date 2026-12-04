@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Owner-only exact relay release after the paused target #985 cutover.
+/** Owner-only exact relay release after an independently identified paused target cutover.
  * Only the reviewed relay merge and existing executable-pin values change.
  * No provider/DB access, route change, secret access, dispatch or cancellation.
  */
@@ -22,9 +22,14 @@ const ID=x=>Number.isSafeInteger(x)&&x>0;
 const fail=reason=>{throw Error("HOLD_RETENTION_RELAY_CUTOVER_"+reason);};
 
 export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
- const {mode,targetMainSha,headSha,prNumber,ciRunId}=scope??{};
+ const {mode,targetMainSha,headSha,prNumber,ciRunId,relayBaseSha=RELAY_OLD_MAIN,targetPrNumber=985}=scope??{};
+ // Historical callers retain the exact historical defaults. Any successor
+ // supplies both reviewed authorities; a mixed default/explicit scope is
+ // not sufficient evidence of an independently identified release.
  if(![RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER].includes(mode)||!SHA(targetMainSha)||
-    !SHA(headSha)||headSha===RELAY_OLD_MAIN||!ID(prNumber)||prNumber<=31||!ID(ciRunId)||typeof gh!=="function")fail("SCOPE");
+    !SHA(relayBaseSha)||!SHA(headSha)||headSha===relayBaseSha||!ID(prNumber)||prNumber<=31||!ID(ciRunId)||
+    !ID(targetPrNumber)||Object.hasOwn(scope??{},"relayBaseSha")!==Object.hasOwn(scope??{},"targetPrNumber")||
+    typeof gh!=="function")fail("SCOPE");
  const api=path=>gh(["api","--method","GET",path]);
  const main=async repo=>{const r=await api("repos/"+repo+"/git/ref/heads/main");if(!SHA(r?.object?.sha))fail("MAIN_SHAPE");return r.object.sha;};
  const vars=async(repo,environment)=>{
@@ -41,8 +46,8 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  };
  const verifyVariables=async allowedRelay=>{
   if(await main(T)!==targetMainSha)fail("TARGET_MAIN_DRIFT");
-  const target=await api("repos/"+T+"/pulls/985");
-  if(target?.merged!==true||target.state!=="closed"||target.merge_commit_sha!==targetMainSha)fail("TARGET_985_NOT_EXACT_MERGED");
+  const target=await api("repos/"+T+"/pulls/"+targetPrNumber);
+  if(target?.merged!==true||target.state!=="closed"||target.merge_commit_sha!==targetMainSha)fail("TARGET_NOT_EXACT_MERGED");
   const t=[await vars(T),await vars(T,"phase6-protected-runtime")];
   const targetExpected={
    P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED:"false",P6_PRIVATE_POST_PARENT_ENABLED:"false",P6_NONPAID_SOURCE_SCHEDULE_ENABLED:"false",
@@ -57,7 +62,10 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   }
   for(const row of t)for(const key of ["P5_AUTO_SOURCE_DISPATCH_ENABLED","P5_POST_AUTO_DISPATCH_ENABLED"])
    if(row.values.has(key)&&row.values.get(key)!=="false")fail("TARGET_LEGACY_PAID_ROUTE");
-  const relay=[await vars(R),await vars(R,"travnr-target-forward"),await vars(R,"travnr-cron-audit")];
+  for(const row of t)for(const [key,disabled] of [["P6_PHASE5B_DAY8_HOSTED_PILOT_ENABLED","0"],["P5_T24_AUTO_DISPATCH_ENABLED","false"]])
+   if(row.values.has(key)&&row.values.get(key)!==disabled)fail("TARGET_HOSTED_OR_LEGACY_ROUTE");
+  const relay=[await vars(R),await vars(R,"travnr-target-forward"),await vars(R,"travnr-cron-audit"),
+   await vars(R,"travnr-cron-management"),await vars(R,"travnr-cron-lease-renewal")];
   const expected={TRAVNR_RELAY_MODE:"MULTI_LANE",TRAVNR_RELAY_PRIMARY_ENABLED:"1",TRAVNR_RELAY_ROLLING_ENABLED:"1",
    TRAVNR_RELAY_ROLLING_ROUTE:"INDEPENDENT_WAKE",TRAVNR_RELAY_FULL_RETENTION_APPROVED:"1",TRAVNR_APPROVED_TARGET_MAIN_SHA:targetMainSha};
   for(const [key,value] of Object.entries(expected)){
@@ -90,7 +98,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  const pr=async()=>{
   const p=await api("repos/"+R+"/pulls/"+prNumber);
   if(p?.number!==prNumber||p.head?.sha!==headSha||p.head?.repo?.full_name!==R||p.base?.repo?.full_name!==R||
-     p.base?.ref!=="main"||p.base?.sha!==RELAY_OLD_MAIN)fail("PR_IDENTITY");
+     p.base?.ref!=="main"||p.base?.sha!==relayBaseSha)fail("PR_IDENTITY");
   return p;
  };
  const verifyCi=async()=>{
@@ -114,7 +122,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   if(p.merged!==true||p.state!=="closed"||!SHA(h)||await main(R)!==h)fail("EXACT_MERGE_NOT_PROVEN");
   const c=await api("repos/"+R+"/git/commits/"+h);
   if(c?.sha!==h||c.tree?.sha!==tree||!Array.isArray(c.parents)||c.parents.length!==2||
-     c.parents[0]?.sha!==RELAY_OLD_MAIN||c.parents[1]?.sha!==headSha)fail("MERGE_TREE_OR_PARENTS");
+     c.parents[0]?.sha!==relayBaseSha||c.parents[1]?.sha!==headSha)fail("MERGE_TREE_OR_PARENTS");
   return h;
  };
  if((await api("user"))?.login!=="HKcode22")fail("OWNER_LOGIN");
@@ -123,21 +131,21 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  if(commit?.sha!==headSha||!SHA(commit.tree?.sha))fail("HEAD_TREE");
  let p=await pr(),newMain,mergeAttempted=false;
  if(mode===RELAY_CUTOVER_APPLY){
-  if(p.state!=="open"||p.merged!==false||await main(R)!==RELAY_OLD_MAIN)fail("OPEN_RELEASE_REQUIRED_NO_REPLAY");
+  if(p.state!=="open"||p.merged!==false||await main(R)!==relayBaseSha)fail("OPEN_RELEASE_REQUIRED_NO_REPLAY");
+  if(p.draft!==false||p.mergeable!==true||p.auto_merge!==null)fail("OWNER_READY_OR_EXACT_PR_REQUIRED");
   if((await api("repos/"+R))?.allow_merge_commit!==true)fail("MERGE_METHOD");
-  await verifyVariables([RELAY_OLD_MAIN]);await quiet();
+  await verifyVariables([relayBaseSha]);await quiet();
   // A read-only wait can outlive the initial census. Renew immediately
   // before the exact merge instead of relying on the old quiet snapshot.
-  const fresh=now();await verifyVariables([RELAY_OLD_MAIN]);await verifyCi();p=await pr();
-  if(p.state!=="open"||p.merged!==false||await main(R)!==RELAY_OLD_MAIN)fail("FINAL_PR_DRIFT");
-  if(p.draft===true)await gh(["pr","ready",String(prNumber),"-R",R]);
+  const fresh=now();await verifyVariables([relayBaseSha]);await verifyCi();p=await pr();
+  if(p.state!=="open"||p.merged!==false||await main(R)!==relayBaseSha||p.draft!==false||p.mergeable!==true||p.auto_merge!==null)fail("FINAL_PR_DRIFT");
   await quiet();if(now()-fresh>60000)fail("FINAL_READBACK_STALE");
   mergeAttempted=true;
   try{await gh(["pr","merge",String(prNumber),"-R",R,"--merge","--match-head-commit",headSha]);}
   catch{fail("MERGE_RESULT_UNKNOWN_USE_EXACT_RECOVERY");}
   p=await pr();newMain=await proveMerge(p,commit.tree.sha);
  }else newMain=await proveMerge(p,commit.tree.sha);
- let pins=await verifyVariables([RELAY_OLD_MAIN,newMain]);
+ let pins=await verifyVariables([relayBaseSha,newMain]);
  const paths=pins.map(x=>x.path).sort();await quiet();
  // Bound the entire renewed census, including exact merge readback. A slow
  // GET or acknowledged first PATCH must not authorize later pin writes from
@@ -151,7 +159,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   if(at-pinCensusStartedAt>60000)fail("PIN_CENSUS_STALE");
   lastPinClock=at;
  };
- pins=await verifyVariables([RELAY_OLD_MAIN,newMain]);
+ pins=await verifyVariables([relayBaseSha,newMain]);
  if(JSON.stringify(paths)!==JSON.stringify(pins.map(x=>x.path).sort()))fail("PIN_SCOPES_CHANGED");
  if(await proveMerge(await pr(),commit.tree.sha)!==newMain)fail("MERGED_MAIN_CHANGED");
  let variableUpdates=0;
@@ -166,12 +174,12 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  const final=await verifyVariables([newMain]);
  if(JSON.stringify(paths)!==JSON.stringify(final.map(x=>x.path).sort())||await main(R)!==newMain)fail("FINAL_READBACK");
  return {status:"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_WITH_PAID_ROUTES_PAUSED",targetMainSha,relayMainSha:newMain,
-  prNumber,ciRunId,mergeAttempted,variableUpdates,paidRouteChanges:0,providerCalls:0,databaseWrites:0,
+  prNumber,ciRunId,targetPrNumber,relayBaseSha,mergeAttempted,variableUpdates,paidRouteChanges:0,providerCalls:0,databaseWrites:0,
   workflowDispatches:0,cancelledRuns:0,actualNextRetentionExecutionVerified:false};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- const [mode,targetMainSha,headSha,prText,ciText,...extra]=process.argv.slice(2);
+ const [mode,targetMainSha,headSha,prText,ciText,baseText,targetPrText,...extra]=process.argv.slice(2);
  const gh=async args=>{
   const r=spawnSync("gh",args,{encoding:"utf8",timeout:30000,maxBuffer:2*1024*1024,stdio:["ignore","pipe","pipe"]});
   if(r.status!==0)fail("GH_REQUEST_FAILED_NO_RETRY");
@@ -179,7 +187,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{return JSON.parse(r.stdout);}catch{if(args[0]==="api")fail("GH_JSON");return null;}
  };
  try{
-  if(extra.length||!/^\d+$/.test(prText??"")||!/^\d+$/.test(ciText??""))fail("ARGUMENTS");
-  console.log(JSON.stringify(await runOwnerRetentionRelayCutover({mode,targetMainSha,headSha,prNumber:Number(prText),ciRunId:Number(ciText)},{gh})));
+  if(extra.length||!/^\d+$/.test(prText??"")||!/^\d+$/.test(ciText??"")||
+    (baseText!==undefined||targetPrText!==undefined)&&(!SHA(baseText)||!/^\d+$/.test(targetPrText??"")))fail("ARGUMENTS");
+  console.log(JSON.stringify(await runOwnerRetentionRelayCutover({mode,targetMainSha,headSha,prNumber:Number(prText),ciRunId:Number(ciText),
+   ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh})));
  }catch(e){console.error(/^HOLD_RETENTION_RELAY_CUTOVER_[A-Z0-9_]+$/.test(e?.message??"")?e.message:"HOLD_RETENTION_RELAY_CUTOVER_REDACTED_NO_RETRY");process.exitCode=2;}
 }
