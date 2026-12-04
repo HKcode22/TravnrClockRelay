@@ -20,7 +20,7 @@ function f(mode,fault=""){
   }
   assert.equal(init.method,"GET");
   if(url===root+RELAY+"/actions/runs/100")return wrap({...row(100,"external-clock.yml",LOCAL,"in_progress"),display_title:"TRAVNR EXTERNAL CLOCK "+(env.TRAVNR_RELAY_LANE||"CLOCK_ONLY")});
-  if(url===root+RELAY+"/actions/runs/712/jobs?filter=latest&per_page=100")return wrap({total_count:3,jobs:["offline-tests","independent-pulse","target-forward"].map((name,i)=>({id:900+i,name,run_id:712,head_sha:LOCAL,run_attempt:1,status:"completed",conclusion:i===2?"failure":"skipped",steps:i===2?[{name:"Run node cli.mjs",status:"completed",conclusion:fault==="skippedForward"?"skipped":"failure"}]:[]}))});
+  if(url===root+RELAY+"/actions/runs/712/jobs?filter=latest&per_page=100")return wrap({total_count:4,jobs:["offline-tests","independent-pulse","target-forward","independent-wake"].map((name,i)=>({id:900+i,name,run_id:712,head_sha:LOCAL,run_attempt:1,status:"completed",conclusion:i===2?"failure":"skipped",steps:i===2?[{name:"Run node cli.mjs",status:"completed",conclusion:fault==="skippedForward"?"skipped":"failure"}]:[]}))});
   if(url.includes(root+RELAY+"/actions/workflows/")){
    if(env.TRAVNR_RELAY_MODE==="MULTI_LANE"&&["otherLane","sameLane","unknownLane","skippedForward","oldCodeFailure"].includes(fault)&&url.includes("status=failure")){
     const title=fault==="unknownLane"?"unknown":["sameLane","skippedForward","oldCodeFailure"].includes(fault)?"TRAVNR EXTERNAL CLOCK "+env.TRAVNR_RELAY_LANE:"TRAVNR EXTERNAL CLOCK "+(env.TRAVNR_RELAY_LANE==="PRIMARY_BACKSTOP"?"ROLLING_ROOT":"PRIMARY_BACKSTOP");
@@ -132,10 +132,20 @@ test("exact skipped target-capable step recovers the same lane without consideri
 });
 test("missing target job or started target step never proves safe recovery",()=>{
  const r={id:712,head_sha:LOCAL,run_attempt:1,status:"completed"};
- const js=["offline-tests","independent-pulse","target-forward"].map((name,i)=>({id:900+i,name,run_id:r.id,head_sha:LOCAL,run_attempt:1,status:"completed",conclusion:i===2?"failure":"skipped",steps:i===2?[{name:"Run node cli.mjs",status:"completed",conclusion:"skipped"}]:[]}));
- assert.equal(provesNoTargetStep(r,js),true);assert.equal(provesNoTargetStep(r,js.slice(0,2)),false);
- assert.equal(provesNoTargetStep(r,[...js.slice(0,2),{...js[2],steps:[]}]),false);
- assert.equal(provesNoTargetStep(r,[...js.slice(0,2),{...js[2],steps:[{name:"Run node cli.mjs",status:"completed",conclusion:"failure"}]}]),false);
+ const js=["offline-tests","independent-pulse","target-forward","independent-wake"].map((name,i)=>({id:900+i,name,run_id:r.id,head_sha:LOCAL,run_attempt:1,status:"completed",conclusion:i===2?"failure":"skipped",steps:i===2?[{name:"Run node cli.mjs",status:"completed",conclusion:"skipped"}]:[]}));
+ assert.equal(provesNoTargetStep(r,js),true);
+ assert.equal(provesNoTargetStep(r,js.slice(0,3)),false);
+ assert.equal(provesNoTargetStep(r,[...js.slice(0,2),{...js[2],steps:[]},js[3]]),false);
+ assert.equal(provesNoTargetStep(r,[...js.slice(0,2),{...js[2],steps:[{name:"Run node cli.mjs",status:"completed",conclusion:"failure"}]},js[3]]),false);
+ const independent={...js[3],conclusion:"cancelled",steps:[{name:"Wake each independent reviewed worker route once",status:"completed",conclusion:"skipped"}]};
+ assert.equal(provesNoTargetStep(r,[...js.slice(0,2),{...js[2],conclusion:"skipped",steps:[]},independent]),true);
+ for(const j of [{...independent,steps:[]},{...independent,steps:[{...independent.steps[0],conclusion:"success"}]},
+  {...independent,steps:[{...independent.steps[0],started_at:"2026-11-18T05:00:00Z",completed_at:"2026-11-18T05:01:00Z"}]},
+  {...independent,steps:[...independent.steps,...independent.steps]},{...independent,name:"unknown"},
+  {...independent,id:js[2].id},{...independent,run_attempt:2},{...independent,status:"in_progress"}]){
+  assert.equal(provesNoTargetStep(r,[...js.slice(0,3),j]),false);
+ }
+ assert.equal(provesNoTargetStep(r,[...js.slice(0,3),null]),false);
 });
 
 test("multi-lane recovery cannot forward from an uncommissioned target environment",async()=>{const x=multi("ROLLING_ROOT");delete x.env.TRAVNR_TARGET_FORWARD_ENV_READY;const r=await runPulse(x.env,x.opts);assert.equal(r.status,"EXTERNAL_WAKE_PREFLIGHT_DEFERRED_NO_POST");assert.equal(r.reason,"HOLD_EXTERNAL_CLOCK_TARGET_FORWARD_ENV_NOT_COMMISSIONED");assert.equal(x.posts(),0)});

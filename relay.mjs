@@ -160,21 +160,29 @@ export function verifyNativeFullRetentionPrivateReceipt(log,run,job){
  }
  return {privateApplyReceiptVerified:true};
 }
-/** Exact same-code failed run where the only forwarding step did not execute.
- * Do not infer absence from missing step lists on an assigned runner. */
+/** Exact same-code failed run: neither actual target-capable job executed
+ * its forwarding step. The current workflow includes independent-wake;
+ * an incomplete old three-job inventory cannot prove absence of a POST.
+ * Never infer absence from missing step lists on an assigned runner. */
 export function provesNoTargetStep(run,jobs){
+ const nonforward=["offline-tests","independent-pulse"];
+ const forward=[["target-forward","Run node cli.mjs"],["independent-wake","Wake each independent reviewed worker route once"]];
+ const names=[...nonforward,...forward.map(([name])=>name)];
  if(!run||!Number.isSafeInteger(run.id)||!sha(run.head_sha)||run.status!=="completed"||run.run_attempt!==1||
-    !Array.isArray(jobs)||jobs.length!==3||new Set(jobs.map(j=>j.id)).size!==3||
+    !Array.isArray(jobs)||jobs.length!==names.length||jobs.some(j=>!j)||new Set(jobs.map(j=>j.id)).size!==names.length||
     !jobs.every(j=>id(j.id)&&j.run_id===run.id&&j.head_sha===run.head_sha&&j.run_attempt===1&&j.status==="completed"))return false;
  const named=new Map(jobs.map(j=>[j.name,j]));
- if(named.size!==3||!["offline-tests","independent-pulse","target-forward"].every(k=>named.has(k)))return false;
- if(!["offline-tests","independent-pulse"].every(k=>{const j=named.get(k);return j.conclusion==="skipped"&&(j.steps==null||Array.isArray(j.steps)&&j.steps.length===0)}))return false;
- const j=named.get("target-forward");
- if(j.conclusion==="skipped")return j.steps==null||Array.isArray(j.steps)&&j.steps.length===0;
- if(!["failure","cancelled","timed_out"].includes(j.conclusion)||!Array.isArray(j.steps)||j.steps.length>20)return false;
- const step=j.steps.filter(s=>s.name==="Run node cli.mjs");
- return step.length===1&&step[0].status==="completed"&&step[0].conclusion==="skipped"&&
-   (step[0].started_at==null||step[0].started_at===step[0].completed_at);
+ if(named.size!==names.length||!names.every(k=>named.has(k)))return false;
+ const skipped=j=>j.conclusion==="skipped"&&(j.steps==null||Array.isArray(j.steps)&&j.steps.length===0);
+ if(!nonforward.every(k=>skipped(named.get(k))))return false;
+ return forward.every(([name,stepName])=>{
+  const j=named.get(name);
+  if(skipped(j))return true;
+  if(!["failure","cancelled","timed_out"].includes(j.conclusion)||!Array.isArray(j.steps)||j.steps.length>20||j.steps.some(s=>!s))return false;
+  const step=j.steps.filter(s=>s.name===stepName);
+  return step.length===1&&step[0].status==="completed"&&step[0].conclusion==="skipped"&&
+    (step[0].started_at==null||step[0].started_at===step[0].completed_at);
+ });
 }
 
 
