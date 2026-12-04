@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths: ['cron-audit.mjs', 'cron-audit.test.mjs', '.github/workflows/cron-audit.yml']
+    paths: ['cron-audit.mjs', 'cron-audit.test.mjs', 'isolated/independent-wake.mjs', '.github/workflows/cron-audit.yml']
   push:
     branches: [main]
     paths: ['cron-audit.mjs', '.github/workflows/cron-audit.yml']

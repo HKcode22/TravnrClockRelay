@@ -1,6 +1,7 @@
 import {execFileSync} from "node:child_process";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {routes as independentWakeRoutes} from "./isolated/independent-wake.mjs";
 export const REPO="HKcode22/TravnrClockRelay",WF="external-clock.yml";
 const GH="https://api.github.com/repos/"+REPO,CRON="https://api.cron-job.org",TARGET_PUBLIC="https://api.github.com/repos/HKcode22/ReplitTranvr";
 const URL=GH+"/actions/workflows/"+WF+"/dispatches";
@@ -130,23 +131,30 @@ function verifyIndependentWakeReceipt(c,r,n,run,j,jobs,log){
  const hits=String(log).split(/\r?\n/).filter(l=>l.includes('{"status":"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF"'));
  if(hits.length!==1)HOLD("INDEPENDENT_WAKE_RECEIPT_COUNT");
  let x;try{x=JSON.parse(hits[0].slice(hits[0].indexOf('{"status":')).trim())}catch{HOLD("INDEPENDENT_WAKE_JSON")}
- const required=["SOURCE_POST","PRE_ENROLLMENT","T24","LATER_PRE","DAILY_PREPARE","PRE_RECOVERY"];
- const namesAllowed=[...required,"EARLY_DRAW"];
+ // The executing route catalog is authoritative; the early draw and heartbeat
+ // are selected only on their own cadence. Do not infer the exact selection
+ // clock from GitHub job-start metadata, or require an optional lane on every wake.
+ const namesAllowed=independentWakeRoutes.map(y=>y.lane);
+ const required=namesAllowed.filter(l=>l!=="EARLY_DRAW"&&l!=="CONTROLLER_HEARTBEAT");
  if(x.relayRunId!==n||x.targetSha!==c.targetPin||x.providerCalls!==0||x.databaseWrites!==0||x.paidAuthorityGranted!==false||
-    !Array.isArray(x.lanes)||![6,7].includes(x.lanes.length)||new Set(x.lanes.map(y=>y.lane)).size!==x.lanes.length||
-    !required.every(k=>x.lanes.some(y=>y.lane===k))||x.lanes.some(y=>!namesAllowed.includes(y.lane)))HOLD("INDEPENDENT_WAKE_RECEIPT_SCOPE");
+    !Array.isArray(x.lanes)||x.lanes.length<required.length||x.lanes.length>namesAllowed.length||
+    x.lanes.some(y=>!y||typeof y!=="object"||!namesAllowed.includes(y.lane))||
+    new Set(x.lanes.map(y=>y.lane)).size!==x.lanes.length||!required.every(k=>x.lanes.some(y=>y.lane===k)))HOLD("INDEPENDENT_WAKE_RECEIPT_SCOPE");
  const statuses=["ACK_NOT_COLLECTION_PROOF","ACTIVE_DEFERRED","ACTIVE_READ_UNAVAILABLE_DEFERRED","DEFERRED_DEADLINE","ACK_UNKNOWN_OR_REFUSED"];
- if(x.lanes.some(y=>!statuses.includes(y.status)||(y.status==="ACK_NOT_COLLECTION_PROOF"? !id(y.runId):y.runId!==undefined)))HOLD("INDEPENDENT_WAKE_LANE_STATUS");
+ const heartbeatStatuses=["RECENT_RUN_DEFERRED","RECENT_READ_UNAVAILABLE_DEFERRED","CADENCE_EXPIRED_DEFERRED"];
+ if(x.lanes.some(y=>(!statuses.includes(y.status)&&!(y.lane==="CONTROLLER_HEARTBEAT"&&heartbeatStatuses.includes(y.status)))||
+    (y.status==="ACK_NOT_COLLECTION_PROOF"? !id(y.runId):y.runId!==undefined)))HOLD("INDEPENDENT_WAKE_LANE_STATUS");
  const acks=x.lanes.filter(y=>y.status==="ACK_NOT_COLLECTION_PROOF");
  if(new Set(acks.map(y=>y.runId)).size!==acks.length)HOLD("INDEPENDENT_WAKE_DUPLICATE_ACK");
  const created=time(run.created_at),started=time(j.started_at),ended=time(j.completed_at);
  if(created<r.date*1000-5000||started<created||ended<started)HOLD("INDEPENDENT_WAKE_CLOCK");
- const review=x.lanes.some(y=>!["ACK_NOT_COLLECTION_PROOF","ACTIVE_DEFERRED"].includes(y.status));
+ const reviewLanes=x.lanes.filter(y=>!["ACK_NOT_COLLECTION_PROOF","ACTIVE_DEFERRED","RECENT_RUN_DEFERRED","CADENCE_EXPIRED_DEFERRED"].includes(y.status)).map(y=>y.lane);
+ const review=reviewLanes.length>0;
  return {status:review?"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED":"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF",
    runId:n,jobId:j.id,plannedToRunnerMs:started-r.datePlanned*1000,creationToRunnerMs:started-created,
    timingBasis:"GITHUB_JOB_STARTED_AT",independentAcknowledgedLanes:acks.length,
    independentActiveDeferredLanes:x.lanes.filter(y=>y.status==="ACTIVE_DEFERRED").length,
-   independentReviewLanes:x.lanes.filter(y=>!["ACK_NOT_COLLECTION_PROOF","ACTIVE_DEFERRED"].includes(y.status)).map(y=>y.lane),
+   independentReviewLanes:reviewLanes,
    independentTargetRunIds:acks.map(y=>y.runId),targetCollectionVerified:false};
 }
 function verifyRecoveryOutput(c,r,n,run,j,log){

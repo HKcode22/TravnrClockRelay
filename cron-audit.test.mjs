@@ -216,6 +216,27 @@ test("new independent wake audit accepts six real route ACKs without certifying 
  assert.equal(v({...receipt,lanes:[{lane:"SOURCE_POST",status:"ACTIVE_DEFERRED"},...receipt.lanes.slice(1)]}).independentActiveDeferredLanes,1);
  assert.equal(v({...receipt,lanes:[{lane:"SOURCE_POST",status:"ACK_UNKNOWN_OR_REFUSED"},...receipt.lanes.slice(1)]}).status,"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED");
  for(const bad of [{targetSha:"b".repeat(40)},{providerCalls:1},{paidAuthorityGranted:true},{lanes:receipt.lanes.slice(1)},{lanes:[{...receipt.lanes[0],runId:201},...receipt.lanes.slice(1)]}])assert.throws(()=>v({...receipt,...bad}),/INDEPENDENT_WAKE_/);
+ // Actual Dec4 wake shape includes the independently scheduled heartbeat.
+ const hb={lane:"CONTROLLER_HEARTBEAT",status:"ACK_NOT_COLLECTION_PROOF",runId:206};
+ const draw={lane:"EARLY_DRAW",status:"ACK_NOT_COLLECTION_PROOF",runId:207};
+ for(const optional of [[hb],[draw],[hb,draw]]){
+  const got=v({...receipt,lanes:[...receipt.lanes,...optional]});
+  assert.equal(got.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
+  assert.equal(got.independentAcknowledgedLanes,6+optional.length);
+  assert.equal(got.targetCollectionVerified,false);
+ }
+ for(const status of ["RECENT_RUN_DEFERRED","CADENCE_EXPIRED_DEFERRED","RECENT_READ_UNAVAILABLE_DEFERRED"]){
+  const got=v({...receipt,lanes:[...receipt.lanes,{lane:"CONTROLLER_HEARTBEAT",status}]});
+  const review=status==="RECENT_READ_UNAVAILABLE_DEFERRED";
+  assert.equal(got.status,review?"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED":"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
+  assert.deepEqual(got.independentReviewLanes,review?["CONTROLLER_HEARTBEAT"]:[]);
+  assert.equal(got.independentAcknowledgedLanes,6);
+  assert.equal(got.targetCollectionVerified,false);
+  assert.throws(()=>v({...receipt,lanes:[{lane:"SOURCE_POST",status},...receipt.lanes.slice(1)]}),/INDEPENDENT_WAKE_LANE_STATUS/);
+ }
+ for(const extra of [null,{...hb,lane:"UNKNOWN"},{...hb,runId:200},{...hb,status:"UNKNOWN"},{...hb,status:"RECENT_RUN_DEFERRED"}])
+  assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,extra]}),/INDEPENDENT_WAKE_/);
+ assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,hb,hb]}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
  assert.throws(()=>v(receipt,{...jobs,jobs:[{...j,steps:[]},...jobs.jobs.slice(1)]}),/INDEPENDENT_WAKE_JOB_SCOPE/);
 });
 
