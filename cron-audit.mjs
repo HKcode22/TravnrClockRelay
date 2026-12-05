@@ -296,12 +296,20 @@ export function continuityConfig(c,job,mode,now){
   return {...c,until:end};
  return c;
 }
+// The exact current release cannot have executed a cron request observed
+// before its commit existed. Keep those rows in the full cron history as
+// ACK-only (including all failures/duplicates); sample current execution only
+// from requests at or after the reviewed executable boundary. Never accept a
+// different run SHA or convert a historical ACK into current execution.
 export async function audit({c,mode,now,cron,gh,logs,targetGh,sampleLimit=3}){
  const job=(await cron("/jobs/"+c.jobId)).jobDetails;
  c=continuityConfig(c,job,mode,now);
  const detail=validateJob(c,job);
  const slots=planned(c,mode,now),h=await cron("/jobs/"+c.jobId+"/history"),{rows,unexpected}=classify(c,slots,h.history);
- const selected=samples(rows,mode,sampleLimit),used=new Set();
+ const releaseAt=c.currentReleaseAt;
+ if(releaseAt!==undefined&&(mode!=="RECENT"||!Number.isSafeInteger(releaseAt)||releaseAt<=0||releaseAt>now))HOLD("CURRENT_RELEASE_BOUNDARY");
+ const eligible=releaseAt===undefined?rows:rows.filter(x=>x.status!=="CRON_HTTP_ACK_ONLY"||x.row.date*1000>=releaseAt);
+ const selected=samples(eligible,mode,sampleLimit),used=new Set();
  for(const x of selected){
   try{
    const r=x.row,n=ack(c,r,await cron("/jobs/"+c.jobId+"/history/"+encodeURIComponent(r.identifier)));
@@ -331,6 +339,7 @@ export async function audit({c,mode,now,cron,gh,logs,targetGh,sampleLimit=3}){
   fullyProven:expired&&mode==="PILOT"&&slots.length>0&&proven.length===slots.length&&unexpected===0,
   timingTargetMet:expired&&mode==="PILOT"&&slots.length>0&&proven.length===slots.length&&unexpected===0&&late.length===0,
   maxPlannedToRunnerMs:timed.length?Math.max(...timed.map(x=>x.plannedToRunnerMs)):null,rows:safe,
+  ...(releaseAt===undefined?{}:{currentReleaseFromUtc:iso(releaseAt),currentReleaseSamples:selected.length,currentReleaseSamplePending:selected.length===0,preReleaseAckOnly:rows.length-eligible.length}),
   cronWrites:0,targetDispatches:0,providerCalls:0,databaseReads:0,databaseWrites:0,paidAuthorityGranted:false};
 }
 /** Exact same-run activation receipt constructed by owner-approved manager.
@@ -408,6 +417,16 @@ async function main(){
  if(!["DURABLE_ROOT","DIRECT_TICK","DIRECT_VERIFY","INDEPENDENT_WAKE"].includes(route))HOLD("AUDIT_ROLLING_ROUTE");
  if(route==="INDEPENDENT_WAKE"&&(!recoveryLayout||!sha(e.P6_RELAY_APPROVED_EXECUTABLE_SHA)||e.P6_RELAY_APPROVED_EXECUTABLE_SHA!==e.GITHUB_SHA))HOLD("AUDIT_INDEPENDENT_EXECUTABLE_PIN");
  const configs=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
+ // Use the already checked-out immutable executable, not a new variable or
+ // an unverified historical pin. This lower bound is NOT proof of deployment
+ // time; later samples must still pass the existing exact run/job pin checks.
+ if(mode==="RECENT"&&recoveryLayout&&route==="INDEPENDENT_WAKE"){
+  const head=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8",timeout:5000,stdio:["ignore","pipe","ignore"]}).trim();
+  const stamp=execFileSync("git",["show","-s","--format=%ct",head],{encoding:"utf8",timeout:5000,stdio:["ignore","pipe","ignore"]}).trim();
+  const at=Number(stamp)*1000;
+  if(head!==e.GITHUB_SHA||!/^\d{1,12}$/.test(stamp)||!Number.isSafeInteger(at)||at<=0||at>Date.now())HOLD("CURRENT_RELEASE_BOUNDARY");
+  for(const c of configs)c.currentReleaseAt=at;
+ }
  if(recoveryLayout&&!configs.every(c=>sha(c.targetPin)))HOLD("TARGET_AUDIT_PIN_REQUIRED");
  if(new Set(configs.map(x=>x.jobId)).size!==configs.length)HOLD("DUPLICATE_AUDIT_JOB");
  const allowed=new Set(configs.map(x=>String(x.jobId))),max=mode==="PILOT"||shadow?15:["RECOVERY_PAIR","SHADOW_PAIR"].includes(layout)?6:5;
