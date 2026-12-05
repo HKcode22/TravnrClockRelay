@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {PILOT,REPO,WF,config,validateJob,planned,classify,ack,verifyReceipt,samples,audit,observeTargetStep,targetMetadataReader,leaseHealth,shadowConfigs,repairedShadowConfigs,shadowRecentConfigs,auditLanes,requireManagedAuditCoverage,SHADOW_ACTIVATION_PIN,continuityConfig} from "./cron-audit.mjs";
+import {PILOT,REPO,WF,config,validateJob,planned,classify,ack,verifyReceipt,samples,audit,observeTargetStep,targetMetadataReader,leaseHealth,shadowConfigs,repairedShadowConfigs,shadowRecentConfigs,auditLanes,requireManagedAuditCoverage,SHADOW_ACTIVATION_PIN,continuityConfig,approvedRelayExecutableAtHead,auditEventModeAllowed} from "./cron-audit.mjs";
 const c=PILOT,base="https://api.github.com/repos/"+REPO,url=base+"/actions/workflows/"+WF+"/dispatches";
 const now=Date.parse("2026-11-18T07:56:00Z"),slots=planned(c,"PILOT",now),p=slots[0];
 const row=(s=p,n=1)=>({jobId:c.jobId,datePlanned:s,date:s+1,jitter:1200,identifier:"history-"+n,url,status:1,httpStatus:200});
@@ -326,4 +326,20 @@ test("release boundary never hides missing history or relaxes exact current run 
  assert.equal(bad.unresolved,1);assert.equal(bad.proven,0);assert.equal(bad.rows.at(-1).reason,"HOLD_CRON_MANAGER_RUN_IDENTITY");
  await assert.rejects(audit({c:{...c,currentReleaseAt:now+1},mode:"RECENT",now,...fixture()}),/CURRENT_RELEASE_BOUNDARY/);
  await assert.rejects(audit({c:{...c,currentReleaseAt:cut},mode:"PILOT",now,...fixture()}),/CURRENT_RELEASE_BOUNDARY/);
+});
+
+test("F034/F041 current audit push admits RECENT and proves approved executable equivalence without pinning audit-only files",()=>{
+ assert.equal(auditEventModeAllowed("push","RECENT"),true);
+ assert.equal(auditEventModeAllowed("push","SHADOW_RECENT"),true);
+ assert.equal(auditEventModeAllowed("schedule","RECENT"),true);
+ assert.equal(auditEventModeAllowed("push","OTHER"),false);
+ assert.equal(auditEventModeAllowed("pull_request","RECENT"),false);
+ const pin="a".repeat(40),head="b".repeat(40),calls=[];
+ const ok=(cmd,args,opts)=>{calls.push([cmd,args,opts]);};
+ assert.equal(approvedRelayExecutableAtHead(pin,head,ok),true);
+ assert.deepEqual(calls.map(x=>x[1].slice(0,2)),[["merge-base","--is-ancestor"],["diff","--quiet"]]);
+ assert.equal(calls[1][1].includes("cron-audit.mjs"),false);
+ assert.equal(calls[1][1].includes("relay.mjs"),true);
+ assert.equal(approvedRelayExecutableAtHead(pin,head,()=>{throw Error("drift")}),false);
+ assert.equal(approvedRelayExecutableAtHead("bad",head,ok),false);
 });
