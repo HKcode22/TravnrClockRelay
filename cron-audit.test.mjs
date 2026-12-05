@@ -303,3 +303,27 @@ test("target metadata preserves primary or secondary rate-limit holds and never 
  const publicLimited=targetMetadataReader({enabled:true,token,fetchImpl:async()=>++calls===1?new Response("",{status:403}):new Response("",{status:403,headers:{"x-ratelimit-remaining":"0"}})});
  await assert.rejects(publicLimited(path),/PUBLIC_TARGET_RATE_LIMIT_HTTP_403/);assert.equal(calls,2);
 });
+
+// F034/F041: a new executable between a cron request and its next due
+// observation must not require historical ACKs to claim the new SHA.
+test("routine audit keeps historical rows but samples only current release requests",async()=>{
+ const f=fixture(),cut=(slots.at(-1)-1)*1000;
+ const a=await audit({c:{...c,currentReleaseAt:cut},mode:"RECENT",now,sampleLimit:1,...f});
+ assert.equal(a.expected,9);assert.equal(a.currentReleaseSamples,1);assert.equal(a.preReleaseAckOnly,8);
+ assert.equal(a.currentReleaseSamplePending,false);assert.equal(a.proven,1);assert.equal(a.ackOnly,8);assert.equal(a.fullyProven,false);
+ assert.equal(f.cronCalls.length,3);
+ const g=fixture(),pending=await audit({c:{...c,currentReleaseAt:(slots.at(-1)+2)*1000},mode:"RECENT",now,sampleLimit:1,...g});
+ assert.equal(pending.currentReleaseSamplePending,true);assert.equal(pending.currentReleaseSamples,0);assert.equal(pending.proven,0);
+ assert.equal(pending.ackOnly,9);assert.equal(pending.preReleaseAckOnly,9);assert.equal(g.cronCalls.length,2);assert.equal(pending.fullyProven,false);
+});
+test("release boundary never hides missing history or relaxes exact current run identity",async()=>{
+ const f=fixture("missing"),cut=(slots.at(-1)-1)*1000;
+ const a=await audit({c:{...c,currentReleaseAt:cut},mode:"RECENT",now,sampleLimit:1,...f});
+ assert.equal(a.unresolved,1);assert.equal(a.rows.filter(x=>x.status==="UNOBSERVED_CRON_TICK").length,1);
+ const g=fixture(),original=g.gh;
+ g.gh=async path=>{const v=await original(path);return path.includes("/jobs")?v:{...v,head_sha:"e".repeat(40)}};
+ const bad=await audit({c:{...c,currentReleaseAt:cut},mode:"RECENT",now,sampleLimit:1,...g});
+ assert.equal(bad.unresolved,1);assert.equal(bad.proven,0);assert.equal(bad.rows.at(-1).reason,"HOLD_CRON_MANAGER_RUN_IDENTITY");
+ await assert.rejects(audit({c:{...c,currentReleaseAt:now+1},mode:"RECENT",now,...fixture()}),/CURRENT_RELEASE_BOUNDARY/);
+ await assert.rejects(audit({c:{...c,currentReleaseAt:cut},mode:"PILOT",now,...fixture()}),/CURRENT_RELEASE_BOUNDARY/);
+});
