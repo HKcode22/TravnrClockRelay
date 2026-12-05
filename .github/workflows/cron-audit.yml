@@ -61,7 +61,9 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-        with: {persist-credentials: false}
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
       - name: Audit exact approved clock configuration and sanitized evidence only
