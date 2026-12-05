@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {PILOT,REPO,WF,config,validateJob,planned,classify,ack,verifyReceipt,samples,audit,observeTargetStep,leaseHealth,shadowConfigs,repairedShadowConfigs,shadowRecentConfigs,auditLanes,requireManagedAuditCoverage,SHADOW_ACTIVATION_PIN,continuityConfig} from "./cron-audit.mjs";
+import {PILOT,REPO,WF,config,validateJob,planned,classify,ack,verifyReceipt,samples,audit,observeTargetStep,targetMetadataReader,leaseHealth,shadowConfigs,repairedShadowConfigs,shadowRecentConfigs,auditLanes,requireManagedAuditCoverage,SHADOW_ACTIVATION_PIN,continuityConfig} from "./cron-audit.mjs";
 const c=PILOT,base="https://api.github.com/repos/"+REPO,url=base+"/actions/workflows/"+WF+"/dispatches";
 const now=Date.parse("2026-11-18T07:56:00Z"),slots=planned(c,"PILOT",now),p=slots[0];
 const row=(s=p,n=1)=>({jobId:c.jobId,datePlanned:s,date:s+1,jitter:1200,identifier:"history-"+n,url,status:1,httpStatus:200});
@@ -260,4 +260,46 @@ test("cancelled audit reads jobs without log and retains unresolved status",asyn
  const result=await audit({c,mode:"PILOT",now,...f,gh:async path=>path.includes("/jobs")?{total_count:0,jobs:[]}:{...await get(path),conclusion:"cancelled"},logs:async()=>{throw Error("unexpected log");}});
  assert.equal(result.unresolved,9);assert.equal(result.proven,0);assert.equal(result.fullyProven,false);
  assert(result.rows.every(x=>x.status==="RELAY_CANCELED_NO_RUNNER_JOB_UNVERIFIED"));
+});
+
+test("target metadata uses only the existing relay token and exact bounded GETs",async()=>{
+ const token="test-relay-token-not-a-secret",calls=[];
+ const row={id:47460577939},path="/actions/runs/47460577939";
+ const read=targetMetadataReader({enabled:true,token,fetchImpl:async(url,opt)=>{
+  calls.push({url,opt});return new Response(JSON.stringify(row),{status:200});
+ }});
+ for(let n=0;n<4;n++)assert.deepEqual(await read(path),row);
+ await assert.rejects(read(path),/PUBLIC_TARGET_READ_SCOPE/);
+ assert.equal(calls.length,4);
+ for(const {url,opt} of calls){
+  assert.equal(url,"https://api.github.com/repos/HKcode22/ReplitTranvr"+path);
+  assert.equal(opt.method,"GET");assert.equal(opt.redirect,"error");
+  assert.equal(opt.headers.Authorization,"Bearer "+token);
+ }
+ const forbidden=targetMetadataReader({enabled:true,token,fetchImpl:async()=>assert.fail("unexpected fetch")});
+ await assert.rejects(forbidden("/actions/workflows/anything/dispatches"),/PUBLIC_TARGET_READ_SCOPE/);
+ const disabled=targetMetadataReader({enabled:false,token,fetchImpl:async()=>assert.fail("unexpected fetch")});
+ await assert.rejects(disabled(path),/PUBLIC_TARGET_READ_SCOPE/);
+});
+test("target metadata falls back to original public read only when relay token lacks access",async()=>{
+ const token="test-relay-token-not-a-secret",calls=[],path="/actions/runs/47460577939/jobs?filter=latest&per_page=100";
+ const reader=targetMetadataReader({enabled:true,token,fetchImpl:async(url,opt)=>{
+  calls.push(opt.headers.Authorization);
+  return calls.length===1?new Response("",{status:403}):new Response('{"jobs":[]}',{status:200});
+ }});
+ assert.deepEqual(await reader(path),{jobs:[]});
+ assert.deepEqual(calls,["Bearer "+token,undefined]);
+ const missing=targetMetadataReader({enabled:true,token,fetchImpl:async()=>new Response("",{status:403})});
+ await assert.rejects(missing(path),/PUBLIC_TARGET_HTTP_403_AFTER_RELAY_HTTP_403/);
+});
+test("target metadata preserves primary or secondary rate-limit holds and never retries writes",async()=>{
+ const token="test-relay-token-not-a-secret",path="/actions/runs/47460577939";
+ for(const [status,headers] of [[403,{"x-ratelimit-remaining":"0"}],[403,{"retry-after":"60"}],[429,{}]]){
+  let calls=0;
+  const reader=targetMetadataReader({enabled:true,token,fetchImpl:async()=>{calls++;return new Response("",{status,headers});}});
+  await assert.rejects(reader(path),/TARGET_METADATA_RELAY_RATE_LIMIT_HTTP_/);assert.equal(calls,1);
+ }
+ let calls=0;
+ const publicLimited=targetMetadataReader({enabled:true,token,fetchImpl:async()=>++calls===1?new Response("",{status:403}):new Response("",{status:403,headers:{"x-ratelimit-remaining":"0"}})});
+ await assert.rejects(publicLimited(path),/PUBLIC_TARGET_RATE_LIMIT_HTTP_403/);assert.equal(calls,2);
 });

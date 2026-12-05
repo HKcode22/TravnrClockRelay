@@ -189,6 +189,30 @@ function verifyRecoveryOutput(c,r,n,run,j,log){
  if(review.includes(x.status))return {status:"RELAY_REVIEW_REQUIRED",...result};
  HOLD("RECOVERY_UNKNOWN_DISPOSITION");
 }
+/** Bounded public target Actions metadata. Reuse the audit's existing
+ * relay-scoped Actions token when GitHub permits public cross-repository
+ * reads; never import the target forwarding/dispatch credential. If that
+ * installation cannot access public metadata, retain the original public
+ * GET path. Do not switch identities to retry an authenticated quota/429.
+ * Failure still HOLDs and can never be interpreted as execution proof. */
+export function targetMetadataReader({enabled,token,fetchImpl=fetch}){
+ let reads=0;
+ const limited=a=>a.status===429||a.headers?.get("x-ratelimit-remaining")==="0"||!!a.headers?.get("retry-after");
+ const request=(p,authenticated)=>fetchImpl(TARGET_PUBLIC+p,{method:"GET",headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28",...(authenticated?{Authorization:"Bearer "+token}:{})},redirect:"error",signal:AbortSignal.timeout(10000)});
+ return async p=>{
+  if(!enabled||++reads>4||!/^\/actions\/runs\/[1-9][0-9]{0,14}(?:\/jobs\?filter=latest&per_page=100)?$/.test(p))HOLD("PUBLIC_TARGET_READ_SCOPE");
+  if(typeof token!=="string"||token.length<16)HOLD("TARGET_METADATA_RELAY_TOKEN_SCOPE");
+  const authenticated=await request(p,true);
+  if(authenticated.ok)return authenticated.json();
+  if(limited(authenticated))HOLD("TARGET_METADATA_RELAY_RATE_LIMIT_HTTP_"+authenticated.status);
+  if(![401,403,404].includes(authenticated.status))HOLD("TARGET_METADATA_RELAY_HTTP_"+authenticated.status);
+  const publicResult=await request(p,false);
+  if(publicResult.ok)return publicResult.json();
+  if(limited(publicResult))HOLD("PUBLIC_TARGET_RATE_LIMIT_HTTP_"+publicResult.status);
+  HOLD("PUBLIC_TARGET_HTTP_"+publicResult.status+"_AFTER_RELAY_HTTP_"+authenticated.status);
+ };
+}
+
 /** Target public metadata only: ACK is not terminal success, and even
  * a verified protected step does not establish provider or collection proof. */
 export async function observeTargetStep(c,targetRunId,targetGh){
@@ -405,12 +429,7 @@ async function main(){
   const a=await fetch(GH+p,{method:"GET",headers:{Authorization:"Bearer "+e.GITHUB_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},redirect:"error",signal:AbortSignal.timeout(10000)});
   if(!a.ok)HOLD("GH_HTTP_"+a.status);return a.json();
  };
- let targetReads=0;
- const targetGh=async p=>{
-  if(!recoveryLayout||++targetReads>4||!/^\/actions\/runs\/[1-9][0-9]{0,14}(?:\/jobs\?filter=latest&per_page=100)?$/.test(p))HOLD("PUBLIC_TARGET_READ_SCOPE");
-  const a=await fetch(TARGET_PUBLIC+p,{method:"GET",headers:{Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},redirect:"error",signal:AbortSignal.timeout(10000)});
-  if(!a.ok)HOLD("PUBLIC_TARGET_HTTP_"+a.status);return a.json();
- };
+ const targetGh=targetMetadataReader({enabled:recoveryLayout,token:e.GITHUB_TOKEN});
  if(repaired){
   let r;try{r=JSON.parse(e.TRAVNR_SHADOW_RECEIPT)}catch{HOLD("REPAIR_RECEIPT_JSON")}
   const p=await gh("/actions/runs/"+r.probeRunId),j=await gh("/actions/runs/"+r.probeRunId+"/jobs?filter=latest&per_page=100");
