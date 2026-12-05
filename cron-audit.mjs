@@ -8,6 +8,21 @@ const URL=GH+"/actions/workflows/"+WF+"/dispatches";
 const HOLD=s=>{throw Error("HOLD_CRON_MANAGER_"+s)};
 const id=x=>Number.isSafeInteger(x)&&x>0,sha=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x),iso=x=>new Date(x).toISOString();
 const time=x=>{const t=Date.parse(x);if(typeof x!=="string"||!Number.isFinite(t))HOLD("UTC");return t};
+export function approvedRelayExecutableAtHead(pin,head,run=execFileSync){
+ if(!sha(pin)||!sha(head))return false;
+ const paths=["cli.mjs","relay.mjs","retention-recovery.mjs","isolated/independent-wake.mjs",".github/workflows/external-clock.yml"];
+ try{
+  run("git",["merge-base","--is-ancestor",pin,head],{stdio:"ignore",timeout:5000});
+  run("git",["diff","--quiet",pin,head,"--",...paths],{stdio:"ignore",timeout:5000});
+  return true;
+ }catch{return false}
+}
+export function auditEventModeAllowed(event,mode,shadow=false){
+ if(shadow)return event==="workflow_dispatch";
+ if(["schedule","workflow_dispatch"].includes(event))return ["RECENT","SHADOW_RECENT"].includes(mode);
+ if(event==="push")return mode==="RECENT"||mode==="SHADOW_RECENT"||mode==="PILOT";
+ return false;
+}
 export const MANAGED_LANES=Object.freeze({
  CLOCK_ONLY:{title:"Travnr isolated clock-only monitored backup",minutes:[2,12,22,32,42,52]},
  PRIMARY_BACKSTOP:{title:"Travnr isolated primary expiry recovery",minutes:[4,19,34,49]},
@@ -403,8 +418,8 @@ export function requireManagedAuditCoverage(e,mode,layout){
 async function main(){
  const e=process.env,local=process.argv[2]==="--owner-audit-pilot",repaired=process.argv[2]==="--shadow-rekey",shadow=process.argv[2]==="--shadow-pair"||repaired,mode=local?"PILOT":shadow?"SHADOW":e.TRAVNR_CRON_AUDIT_MODE,shadowRecent=mode==="SHADOW_RECENT";
  if(local?e.GITHUB_ACTIONS==="true":e.GITHUB_ACTIONS!=="true"||e.GITHUB_REPOSITORY!==REPO||e.GITHUB_REF!=="refs/heads/main"||
-    !(shadow?["workflow_dispatch"]:["schedule","workflow_dispatch","push"]).includes(e.GITHUB_EVENT_NAME)||e.GITHUB_RUN_ATTEMPT!=="1"||
-    (!shadow&&(["schedule","workflow_dispatch"].includes(e.GITHUB_EVENT_NAME)?!["RECENT","SHADOW_RECENT"].includes(mode):mode!=="PILOT"||e.TRAVNR_CRON_PREVIOUS_RELAY_SHA!==PILOT.pin||Date.now()<time(PILOT.until)+120000))||
+    !auditEventModeAllowed(e.GITHUB_EVENT_NAME,mode,shadow)||e.GITHUB_RUN_ATTEMPT!=="1"||
+    (!shadow&&e.GITHUB_EVENT_NAME==="push"&&mode==="PILOT"&&(e.TRAVNR_CRON_PREVIOUS_RELAY_SHA!==PILOT.pin||Date.now()<time(PILOT.until)+120000))||
     typeof e.GITHUB_TOKEN!=="string"||e.GITHUB_TOKEN.length<16)HOLD("RUNTIME_SCOPE");
  if(e.DATABASE_URL||e.RAPIDAPI_KEY||e.AERODATABOX_API_KEY||e.TRAVNR_TARGET_ACTIONS_TOKEN||e.NODE_TLS_REJECT_UNAUTHORIZED==="0"||
     typeof e.TRAVNR_CRON_ACCOUNT_KEY!=="string"||e.TRAVNR_CRON_ACCOUNT_KEY.length<16)HOLD("SECRET_SCOPE");
@@ -415,7 +430,7 @@ async function main(){
  
  const route=e.TRAVNR_RELAY_ROLLING_ROUTE||"DURABLE_ROOT";
  if(!["DURABLE_ROOT","DIRECT_TICK","DIRECT_VERIFY","INDEPENDENT_WAKE"].includes(route))HOLD("AUDIT_ROLLING_ROUTE");
- if(route==="INDEPENDENT_WAKE"&&(!recoveryLayout||!sha(e.P6_RELAY_APPROVED_EXECUTABLE_SHA)||e.P6_RELAY_APPROVED_EXECUTABLE_SHA!==e.GITHUB_SHA))HOLD("AUDIT_INDEPENDENT_EXECUTABLE_PIN");
+ if(route==="INDEPENDENT_WAKE"&&(!recoveryLayout||!approvedRelayExecutableAtHead(e.P6_RELAY_APPROVED_EXECUTABLE_SHA,e.GITHUB_SHA)))HOLD("AUDIT_INDEPENDENT_EXECUTABLE_PIN");
  const configs=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
  // Use the already checked-out immutable executable, not a new variable or
  // an unverified historical pin. This lower bound is NOT proof of deployment
