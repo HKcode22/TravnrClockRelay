@@ -83,3 +83,34 @@ test("released Monday full-retention lane renews only existing clock pair throug
  await assert.rejects(renewPair({...arg,env:{...released,TRAVNR_ROLLING_POLICY_UNTIL_UTC:"2026-12-30T08:00:01.000Z"}},outside),/MODE_OR_POLICY/);
  assert.equal(outside.calls.length,0);
 });
+
+test("adopted independent wake renews without retired commission flag, exact relay pin required",async()=>{
+ const released={...env,TRAVNR_RELAY_MODE:"MULTI_LANE",TRAVNR_RELAY_PRIMARY_ENABLED:"1",
+  TRAVNR_RELAY_ROLLING_ENABLED:"1",TRAVNR_RELAY_ROLLING_ROUTE:"INDEPENDENT_WAKE",
+  P6_RELAY_APPROVED_EXECUTABLE_SHA:pin,TRAVNR_APPROVED_TARGET_MAIN_SHA:"b".repeat(40),
+  TRAVNR_ROLLING_POLICY_UNTIL_UTC:"2026-12-29T04:00:00.000Z"};
+ assert.equal(released.TRAVNR_EXTERNAL_LANE_COMMISSION_APPROVED,undefined);
+ assert.equal(renewalMode(released),"RELEASED_INDEPENDENT_WAKE");
+ const f=fixture(),before=[...f.store.values()].map(j=>structuredClone(j));
+ const a=await renewPair({...arg,env:released},f);
+ assert.equal(a.mode,"RELEASED_INDEPENDENT_WAKE");
+ assert.equal(a.status,"EXACT_PAIR_FIXED_LEASE_EXTENDED_VERIFIED");
+ assert.equal(a.cronMutations,2);assert.equal(a.targetDispatches,0);assert.equal(a.paidAuthorityGranted,false);
+ for(const old of before)assert.deepEqual(f.store.get(old.jobId),{...old,schedule:{...old.schedule,expiresAt:20261230080000}});
+ for(const patch of [
+  {P6_RELAY_APPROVED_EXECUTABLE_SHA:undefined},
+  {P6_RELAY_APPROVED_EXECUTABLE_SHA:"c".repeat(40),TRAVNR_EXTERNAL_LANE_COMMISSION_APPROVED:"1"},
+  {TRAVNR_APPROVED_TARGET_MAIN_SHA:pin},
+  {TRAVNR_RELAY_ROLLING_ROUTE:"DIRECT_TICK"},
+  {TRAVNR_RELAY_PRIMARY_ENABLED:"0"},
+  {TRAVNR_RELAY_ROLLING_ENABLED:"0"},
+  {TRAVNR_ROLLING_POLICY_UNTIL_UTC:"2026-12-30T08:00:01.000Z"}
+ ]){
+  const blocked=fixture();
+  await assert.rejects(renewPair({...arg,env:{...released,...patch}},blocked),/MODE_OR_POLICY/);
+  assert.equal(blocked.calls.length,0);
+ }
+ const prior=fixture();
+ await assert.rejects(renewPair({...arg,env:released,priorRisk:[123]},prior),/NO_REPLAY/);
+ assert(prior.calls.every(x=>x.method==="GET"));
+});
