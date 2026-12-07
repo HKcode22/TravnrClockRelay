@@ -17,7 +17,8 @@ export const routes=Object.freeze([
  ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
  ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
  ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
- ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"ONE_FUTURE_EARLY_DRAW_AFTER_SEPARATE_PHASE6_GO"}],
+ // The target owns both signed nonpaid and armed admission; this wake asserts neither.
+ ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"RUN_CURRENT_SIGNED_EARLY_DRAW_NO_PROVIDER"}],
  ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
 ].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs)})));
 const id=x=>Number.isSafeInteger(x)&&x>0;
