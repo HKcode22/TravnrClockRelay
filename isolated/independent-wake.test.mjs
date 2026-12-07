@@ -50,6 +50,14 @@ test("separate executable pin, target main drift, scope, credential and policy c
  }
  const f=fixture({drift:true});await assert.rejects(independentWake(env,{fetcher:f.fetcher,now:()=>clock}),/TARGET_MAIN_DRIFT/);assert.equal(f.calls.length,1);
 });
+test("S025/S026 forwards only the neutral existing early draw cycle, never claims paid authority or selects a day",async()=>{
+ const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
+ const early=f.calls.filter(x=>x.method==="POST"&&x.url.includes("phase5-six-slot-approved-early-four-airport-draw.yml"));
+ assert.equal(early.length,1);
+ assert.deepEqual(JSON.parse(early[0].body),{ref:"main",return_run_details:true,inputs:{confirm:"RUN_CURRENT_SIGNED_EARLY_DRAW_NO_PROVIDER"}});
+ assert.equal(out.lanes.find(x=>x.lane==="EARLY_DRAW").status,"ACK_NOT_COLLECTION_PROOF");
+ assert.equal(out.paidAuthorityGranted,false);assert.equal(out.databaseWrites,0);assert.equal(out.providerCalls,0);
+});
 test("early draw only near original six-slot clock, all other lanes unaffected",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:40:00.000Z")});
  assert.equal(out.lanes.length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
