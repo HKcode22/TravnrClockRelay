@@ -17,9 +17,17 @@ const PATH=".github/workflows/cron-lease-continuity.yml",ROOT="https://api.githu
 export function renewalMode(env){
  const m=env.TRAVNR_RELAY_MODE,p=env.TRAVNR_RELAY_PRIMARY_ENABLED,r=env.TRAVNR_RELAY_ROLLING_ENABLED,a=env.TRAVNR_EXTERNAL_LANE_COMMISSION_APPROVED;
  if(m==="CLOCK_ONLY"&&[p,r,a].every(v=>v!=="1"))return "SHADOW";
- if(m==="MULTI_LANE"&&p==="1"&&r==="1"&&a==="1"&&sha(env.TRAVNR_APPROVED_TARGET_MAIN_SHA)){
+ if(m==="MULTI_LANE"&&p==="1"&&r==="1"&&sha(env.TRAVNR_APPROVED_TARGET_MAIN_SHA)){
   const end=Date.parse(env.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
-  if(Number.isFinite(end)&&end<=Date.parse(EXTENDED)&&end>Date.parse(OLD))return "RELEASED";
+  if(Number.isFinite(end)&&end<=Date.parse(EXTENDED)&&end>Date.parse(OLD)){
+   // The adopted independent-wake route uses the reviewed relay executable
+   // pin, not the retired legacy external-lane commission flag. Renewal
+   // extends only the two existing clock leases; it cannot forward or arm.
+   if(env.TRAVNR_RELAY_ROLLING_ROUTE==="INDEPENDENT_WAKE"){
+    if(sha(env.GITHUB_SHA)&&env.P6_RELAY_APPROVED_EXECUTABLE_SHA===env.GITHUB_SHA&&
+       env.TRAVNR_APPROVED_TARGET_MAIN_SHA!==env.GITHUB_SHA)return "RELEASED_INDEPENDENT_WAKE";
+   }else if(a==="1")return "RELEASED";
+  }
  }
  HOL("MODE_OR_POLICY");
 }
