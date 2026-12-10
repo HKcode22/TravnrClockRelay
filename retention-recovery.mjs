@@ -1,4 +1,4 @@
-/** Pure receipt review for the observed late-private-expiry incident shape.
+/** Pure receipt review for independently acknowledged late retention incident shapes.
  * A failed deadline observation stays failed. This proves only that its
  * acknowledged cleanup was independently read back, so a later existing
  * due-only sweep need not be blocked by that historical observation.
@@ -94,6 +94,61 @@ function verifyPrimaryNoWork(record,expectedSha,start){
  return time(a.observedAtUtc);
 }
 
+
+/** Exact positive primary sweep receipts; the historical deadline flag is
+ * preserved. Only the already-reviewed V0107 profile and independently
+ * acknowledged nonempty batches are eligible. Unknown commits remain held. */
+function verifyPrimaryCompletedWork(record,expectedSha,start){
+ const r=record.receipt,b=r?.before,a=r?.after;
+ const zero=["unboundLiveOriginals","markedExpiredPayloadPresent","unlinkedUnexpiredPopulation","unexpiredPopulationWithoutLiveOriginal"];
+ const validStatus=x=>exactKeys(x,PRIMARY_STATUS)&&x.schema==="v39.phase5.primary-fids-expiry-status.v1"&&
+  PRIMARY_COUNTS.every(k=>n(x[k]))&&zero.every(k=>x[k]===0)&&
+  x.hardDueOriginals<=x.eligibleOriginals&&x.eligibleOriginals<=x.liveOriginals&&
+  x.hardDueNextHour<=x.eligibleNextHour&&
+  x.deletionStopUnresolved===false&&x.providerCalls===0&&x.databaseWrites===0&&
+  x.backupOrPitrVerified===false&&x.completeRetentionDeploymentVerified===false&&x.phase6PaidGo===false&&
+  Number.isFinite(time(x.observedAtUtc));
+ if(!exactKeys(r,["providerCalls","objectDeletions","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","distinctDbActorsVerified","status","before","after","receipts","deadlineEvidenceHold","databaseWritesPossible","reviewedMainSha","primaryDeadlineProfile"])||
+    r.status!=="PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED"||r.reviewedMainSha!==expectedSha||
+    r.primaryDeadlineProfile!=="V0107_VERIFIED_FUTURE_POST_23H_MARGIN"||r.distinctDbActorsVerified!==true||
+    r.providerCalls!==0||r.objectDeletions!==0||r.backupOrPitrVerified!==false||
+    r.completeRetentionDeploymentVerified!==false||r.phase6PaidGo!==false||
+    typeof r.deadlineEvidenceHold!=="boolean"||r.databaseWritesPossible!==true||
+    !Array.isArray(r.receipts)||r.receipts.length<1||r.receipts.length>8||
+    !validStatus(b)||!validStatus(a)||b.eligibleOriginals<1||a.eligibleOriginals!==0||a.hardDueOriginals!==0||
+    time(b.observedAtUtc)<start||time(a.observedAtUtc)<time(b.observedAtUtc)||time(a.observedAtUtc)>record.at)
+  fail("PRIMARY_WORK_RECEIPT");
+ const keys=["runId","originalsCleared","populationCleared","tombstones","remainingEligibleAtCutoff","remainingHardDueAtCutoff","earliestClearedHardDeadlineUtc","commitAck","independentReadback","readbackObservedAtUtc","deadlineEvidenceHold"];
+ const seen=new Set();let previous=time(b.observedAtUtc),remaining=b.eligibleOriginals,cleared=0,late=b.hardDueOriginals>0;
+ for(const x of r.receipts){
+  const at=time(x?.readbackObservedAtUtc),deadline=time(x?.earliestClearedHardDeadlineUtc);
+  if(!exactKeys(x,keys)||!/^P5-PRIMARY-FIDS-SWEEP-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x.runId??"")||seen.has(x.runId)||
+     !Number.isFinite(at)||at<previous||at>time(a.observedAtUtc)||!Number.isFinite(deadline)||
+     !n(x.originalsCleared)||x.originalsCleared<1||x.originalsCleared>32||!n(x.populationCleared)||!n(x.tombstones)||
+     x.tombstones!==x.originalsCleared+x.populationCleared||!n(x.remainingEligibleAtCutoff)||!n(x.remainingHardDueAtCutoff)||
+     x.remainingHardDueAtCutoff>x.remainingEligibleAtCutoff||
+     remaining>x.originalsCleared+x.remainingEligibleAtCutoff||
+     x.commitAck!==true||x.independentReadback!==true||typeof x.deadlineEvidenceHold!=="boolean"||
+     ((x.remainingHardDueAtCutoff>0||at>=deadline)&&x.deadlineEvidenceHold!==true))
+   fail("PRIMARY_BATCH_RECEIPT");
+  seen.add(x.runId);cleared+=x.originalsCleared;remaining=x.remainingEligibleAtCutoff;previous=at;
+  late=late||x.deadlineEvidenceHold;
+ }
+ const last=r.receipts.at(-1);
+ if(cleared<b.eligibleOriginals||b.liveOriginals-cleared!==a.liveOriginals||
+    remaining!==0||last.remainingHardDueAtCutoff!==0||previous!==time(a.observedAtUtc)||
+    r.deadlineEvidenceHold!==late)
+  fail("PRIMARY_CLEANUP_ACCOUNTING");
+ return {observed:time(a.observedAtUtc),late};
+}
+
+function verifyPrimaryHoldSkip(record){
+ if(!exactKeys(record.receipt,["status","providerCalls","phase6PaidGo"])||
+    record.receipt.status!=="PRIVATE_EXPIRY_SKIPPED_PRIMARY_HOLD"||
+    record.receipt.providerCalls!==0||record.receipt.phase6PaidGo!==false)
+  fail("PRIVATE_SKIP_RECEIPT");
+}
+
 function verifyPrivateCleanup(record,expectedSha,primaryObserved){
  const r=record.receipt,b=r?.before,a=r?.after;
  if(!exactKeys(r,["before","dueOperationalMetadataPackets","deadlineDueObservedAtInitialRead","providerCalls","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","status","after","receipts","deadlineDueObservedDuringSweep","databaseWritesPossible","reviewedMainSha"])||
@@ -136,9 +191,18 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved){
 export function verifyLatePrivateExpiryRecovery(run,jobs,log,expectedSha,now){
  const {primary,research,step}=inspectJobs(run,jobs,expectedSha,now);
  const records=readStepRecords(log,step);
- const observed=verifyPrimaryNoWork(records[0],expectedSha,time(step.started_at));
- verifyPrivateCleanup(records[1],expectedSha,observed);
+ const start=time(step.started_at);
+ const first=records[0].receipt;
+ const checked=Array.isArray(first?.receipts)&&first.receipts.length>0?
+  verifyPrimaryCompletedWork(records[0],expectedSha,start):
+  {observed:verifyPrimaryNoWork(records[0],expectedSha,start),late:false};
+ if(checked.late){
+  // Primary cleanup was acknowledged but the private extension did not run.
+  // Allow only a fresh existing due-only sweep, not replay of the failed run.
+  verifyPrimaryHoldSkip(records[1]);
+ }else verifyPrivateCleanup(records[1],expectedSha,checked.observed);
  return {priorRunId:run.id,primaryJobId:primary.id,phase7JobId:research.id,
   completedAtUtc:new Date(Math.min(time(primary.completed_at),time(research.completed_at))).toISOString(),
-  cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false};
+  cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,
+  ...(checked.late?{privateExpirySkippedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:false}:{})};
 }
