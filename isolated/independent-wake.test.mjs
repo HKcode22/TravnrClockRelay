@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
+import {adsbExpirySlot,controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
 const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:10:00.000Z");
 const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:"HKcode22/TravnrClockRelay",GITHUB_REF:"refs/heads/main",
  GITHUB_EVENT_NAME:"workflow_dispatch",GITHUB_RUN_ATTEMPT:"1",GITHUB_RUN_ID:"12345",GITHUB_SHA:relay,
@@ -15,7 +15,8 @@ function fixture({fault,drift=false,busy,readFail}={}){
   if(init.method==="GET"){
    if(url.endsWith("/git/ref/heads/main"))return Response.json({object:{sha:drift?"0".repeat(40):target}});
    const u=new URL(url),r=routes.find(r=>u.pathname.endsWith("/"+r.workflow+"/runs"));
-   assert(r);assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
+   assert(r);if(u.searchParams.has("created")&&r.lane==="ADSB_EXPIRY")return Response.json({total_count:1,workflow_runs:[{id:99}]});
+   assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
    assert.equal(u.searchParams.get("per_page"),"1");
    if(r.lane===readFail)throw Error("fixture active read unavailable");
    // Inconsistent page length is deliberately not a global hold.
@@ -33,16 +34,17 @@ function fixture({fault,drift=false,busy,readFail}={}){
 }
 test("one independent wake per reviewed route, no run-history requests",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
- assert.equal(out.lanes.length,7);assert.equal(f.calls.length,43);
+ assert.equal(out.lanes.filter(x=>x.lane!=="ADSB_EXPIRY").length,7);assert.equal(f.calls.filter(x=>!x.url.includes("phase6-adsb-study-flight-collection.yml")).length,43);
  assert.equal(new Set(f.calls.filter(x=>x.method==="POST").map(x=>x.url)).size,7);
- assert(out.lanes.every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert(out.lanes.filter(x=>x.lane!=="ADSB_EXPIRY").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert.equal(out.lanes.find(x=>x.lane==="ADSB_EXPIRY").status,"RECENT_RUN_DEFERRED");
  assert.equal(out.providerCalls,0);assert.equal(out.paidAuthorityGranted,false);
 });
 test("uncertain SOURCE/POST parent acknowledgment does not block other lanes and never retransmits",async()=>{
  const f=fixture({fault:"SOURCE_POST"}),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
  assert.equal(out.lanes[0].status,"ACK_UNKNOWN_OR_REFUSED");
- assert(out.lanes.slice(1).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
- assert.equal(f.calls.length,43);
+ assert(out.lanes.slice(1).filter(x=>x.lane!=="ADSB_EXPIRY").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert.equal(f.calls.filter(x=>!x.url.includes("phase6-adsb-study-flight-collection.yml")).length,43);
 });
 test("separate executable pin, target main drift, scope, credential and policy checks",async()=>{
  for(const e of [{...env,GITHUB_RUN_ATTEMPT:"2"},{...env,TRAVNR_RELAY_ROLLING_ENABLED:"0"},{...env,DATABASE_URL:"not allowed"},{...env,TRAVNR_RELAY_ROLLING_ROUTE:"DIRECT_TICK"},{...env,P6_RELAY_APPROVED_EXECUTABLE_SHA:target}]){
@@ -60,14 +62,14 @@ test("S025/S026 forwards only the neutral existing early draw cycle, never claim
 });
 test("early draw only near original six-slot clock, all other lanes unaffected",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:40:00.000Z")});
- assert.equal(out.lanes.length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
+ assert.equal(out.lanes.filter(x=>x.lane!=="ADSB_EXPIRY").length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
 });
 
 test("active count mismatch is local; an unavailable active read defers only its own route",async()=>{
  const f=fixture({busy:"SOURCE_POST",readFail:"T24"}),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
  assert.equal(out.lanes[0].status,"ACTIVE_DEFERRED");
  assert.equal(out.lanes.find(x=>x.lane==="T24").status,"ACTIVE_READ_UNAVAILABLE_DEFERRED");
- assert(out.lanes.filter(x=>!["SOURCE_POST","T24"].includes(x.lane)).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert(out.lanes.filter(x=>!["SOURCE_POST","T24","ADSB_EXPIRY"].includes(x.lane)).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
  assert.equal(f.calls.filter(x=>x.method==="POST").length,5);
 });
 
@@ -103,7 +105,7 @@ test("missed controller heartbeat is dispatched only after slot grace",async()=>
  const f=fixture(),at=Date.parse("2026-11-25T04:12:00.000Z");
  const fetcher=async(url,init)=>{
   const u=new URL(url);
-  if(init.method==="GET"&&u.searchParams.has("created"))return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="GET"&&u.searchParams.has("created")&&u.pathname.includes("autonomous-gh-controller-heartbeat"))return Response.json({total_count:0,workflow_runs:[]});
   return f.fetcher(url,init);
  };
  const out=await independentWake(env,{fetcher,now:()=>at});
@@ -123,7 +125,7 @@ test("existing heartbeat and unavailable history defer only health lane",async()
   const f=fixture(),at=Date.parse("2026-11-25T04:12:00Z");
   const fetcher=async(url,init)=>{
    const u=new URL(url);
-   if(init.method==="GET"&&u.searchParams.has("created")){
+   if(init.method==="GET"&&u.searchParams.has("created")&&u.pathname.includes("autonomous-gh-controller-heartbeat")){
     assert.equal(u.searchParams.get("created"),">=2026-11-25T04:07:00Z");
     if(fail)throw Error("unavailable");
     return Response.json({total_count:1,workflow_runs:[{id:99}]});
@@ -132,7 +134,7 @@ test("existing heartbeat and unavailable history defer only health lane",async()
   };
   const out=await independentWake(env,{fetcher,now:()=>at});
   assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,fail?"RECENT_READ_UNAVAILABLE_DEFERRED":"RECENT_RUN_DEFERRED");
-  assert(out.lanes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+  assert(out.lanes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT"&&x.lane!=="ADSB_EXPIRY").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
   assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
  }
 });
@@ -141,7 +143,7 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  const f=fixture();let time=Date.parse("2026-11-25T04:36:59Z");
  const fetcher=async(url,init)=>{
   const u=new URL(url);
-  if(init.method==="GET"&&u.searchParams.has("created"))return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="GET"&&u.searchParams.has("created")&&u.pathname.includes("autonomous-gh-controller-heartbeat"))return Response.json({total_count:0,workflow_runs:[]});
   const response=await f.fetcher(url,init);
   if(init.method==="POST"&&url.includes("phase5-source-upcoming"))time+=2000;
   return response;
@@ -149,4 +151,44 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  const out=await independentWake(env,{fetcher,now:()=>time});
  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+});
+
+test("ADSB independent due-only expiry uses native quarter-hour grace and midnight",()=>{
+ assert.equal(adsbExpirySlot(Date.parse("2026-12-11T00:05:00Z")),null);
+ assert.equal(adsbExpirySlot(Date.parse("2026-12-11T00:06:59Z")),null);
+ assert.equal(adsbExpirySlot(Date.parse("2026-12-11T00:07:00Z")),"2026-12-11T00:05:00Z");
+ assert.equal(adsbExpirySlot(Date.parse("2026-12-11T00:20:00Z")),null);
+ assert.equal(adsbExpirySlot(Date.parse("2026-12-11T00:01:00Z")),"2026-12-10T23:50:00Z");
+ assert.equal(adsbExpirySlot(NaN),null);
+});
+test("ADSB native-slot absence wakes only due-only expiry, no paid or collection authority",async()=>{
+ const f=fixture(),at=Date.parse("2026-11-25T04:10:00.000Z");
+ const fetcher=async(url,init)=>{
+  const u=new URL(url);
+  if(init.method==="GET"&&u.pathname.includes("phase6-adsb-study-flight-collection.yml")&&u.searchParams.has("created")){
+   assert.equal(u.searchParams.get("created"),">=2026-11-25T04:05:00Z");
+   return Response.json({total_count:0,workflow_runs:[]});
+  }
+  return f.fetcher(url,init);
+ };
+ const out=await independentWake(env,{fetcher,now:()=>at});
+ assert.equal(out.lanes.find(x=>x.lane==="ADSB_EXPIRY").status,"ACK_NOT_COLLECTION_PROOF");
+ const calls=f.calls.filter(x=>x.method==="POST"&&x.url.includes("phase6-adsb-study-flight-collection.yml"));
+ assert.equal(calls.length,1);
+ assert.deepEqual(JSON.parse(calls[0].body),{ref:"main",return_run_details:true,inputs:{confirm:"RUN_ADSB_DUE_ONLY_EXPIRY"}});
+ assert.equal(out.paidAuthorityGranted,false);
+ assert.equal(out.providerCalls,0);
+});
+test("ADSB active/unknown history does not block or replay unrelated routes",async()=>{
+ for(const mode of ["active","unknown"]){
+  const f=fixture({busy:mode==="active"?"ADSB_EXPIRY":undefined}),at=Date.parse("2026-11-25T04:10:00.000Z");
+  const fetcher=async(url,init)=>{
+   if(mode==="unknown"&&init.method==="GET"&&url.includes("phase6-adsb-study-flight-collection.yml")&&new URL(url).searchParams.has("created"))throw Error("synthetic history outage");
+   return f.fetcher(url,init);
+  };
+  const out=await independentWake(env,{fetcher,now:()=>at});
+  assert.equal(out.lanes.find(x=>x.lane==="ADSB_EXPIRY").status,mode==="active"?"ACTIVE_DEFERRED":"RECENT_READ_UNAVAILABLE_DEFERRED");
+  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("phase6-adsb-study-flight-collection.yml")));
+  assert(out.lanes.filter(x=>x.lane!=="ADSB_EXPIRY").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ }
 });
