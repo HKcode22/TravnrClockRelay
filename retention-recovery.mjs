@@ -104,7 +104,12 @@ function verifyPrimaryCompletedWork(record,expectedSha,start){
  const validStatus=x=>exactKeys(x,PRIMARY_STATUS)&&x.schema==="v39.phase5.primary-fids-expiry-status.v1"&&
   PRIMARY_COUNTS.every(k=>n(x[k]))&&zero.every(k=>x[k]===0)&&
   x.hardDueOriginals<=x.eligibleOriginals&&x.eligibleOriginals<=x.liveOriginals&&
-  x.hardDueNextHour<=x.eligibleNextHour&&
+  // V0107 access_deadline <= hard_deadline. A hard deadline next hour
+  // can belong to an original already eligible now. The future-only
+  // buckets are not subsets; their cumulative populations are.
+  x.eligibleNextHour<=x.liveOriginals-x.eligibleOriginals&&
+  x.hardDueNextHour<=x.liveOriginals-x.hardDueOriginals&&
+  x.hardDueNextHour<=x.eligibleOriginals-x.hardDueOriginals+x.eligibleNextHour&&
   x.deletionStopUnresolved===false&&x.providerCalls===0&&x.databaseWrites===0&&
   x.backupOrPitrVerified===false&&x.completeRetentionDeploymentVerified===false&&x.phase6PaidGo===false&&
   Number.isFinite(time(x.observedAtUtc));
