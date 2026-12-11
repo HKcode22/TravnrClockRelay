@@ -71,7 +71,7 @@ function readStepRecords(log,step){
    exitAt=at;
   }
  }
- if(records.length!==2||exitAt===null||records.some(x=>x.at>exitAt)||records[0].at>records[1].at)
+ if(![2,3].includes(records.length)||exitAt===null||records.some((x,i)=>x.at>exitAt||(i>0&&x.at<records[i-1].at)))
   fail("RECEIPT_SET");
  return records;
 }
@@ -154,12 +154,20 @@ function verifyPrimaryHoldSkip(record){
   fail("PRIVATE_SKIP_RECEIPT");
 }
 
-function verifyPrivateCleanup(record,expectedSha,primaryObserved){
+function verifyPrivateContinuationMarker(record){
+ const r=record.receipt;
+ if(!exactKeys(r,["status","providerCalls","phase6PaidGo"])||
+    r.status!=="PRIMARY_DEADLINE_INCIDENT_RETAINED_PRIVATE_FRESH_DUE_ONLY_ALLOWED"||
+    r.providerCalls!==0||r.phase6PaidGo!==false)fail("PRIVATE_CONTINUATION_MARKER");
+}
+function verifyPrivateCleanup(record,expectedSha,primaryObserved,{primaryLate=false}={}){
+
  const r=record.receipt,b=r?.before,a=r?.after;
  if(!exactKeys(r,["before","dueOperationalMetadataPackets","deadlineDueObservedAtInitialRead","providerCalls","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","status","after","receipts","deadlineDueObservedDuringSweep","databaseWritesPossible","reviewedMainSha"])||
     r.status!=="PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED"||r.reviewedMainSha!==expectedSha||
     r.providerCalls!==0||r.backupOrPitrVerified!==false||r.completeRetentionDeploymentVerified!==false||r.phase6PaidGo!==false||
-    r.databaseWritesPossible!==true||!Array.isArray(r.receipts)||r.receipts.length<1||r.receipts.length>4||
+    typeof r.databaseWritesPossible!=="boolean"||!Array.isArray(r.receipts)||r.receipts.length>4||
+    (!primaryLate&&r.receipts.length===0)||
     [a,b].some(x=>!exactKeys(x,PRIVATE_STATUS)||PRIVATE_COUNTS.some(k=>!n(x[k]))||!n(x.claims)||x.claims>31||
      !n(x.dueOperationalMetadataPackets)||x.dueOperationalMetadataPackets>x.duePackets||
      x.expiredHeads>x.claims||x.expiredHeads>x.dueIndexes||x.deletionStopUnresolved!==false||
@@ -170,6 +178,18 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved){
     time(b.observedAtUtc)<primaryObserved||time(a.observedAtUtc)<time(b.observedAtUtc)||time(a.observedAtUtc)>record.at)
   fail("PRIVATE_CLEANUP_RECEIPT");
  const initialHard=b.duePackets-b.dueOperationalMetadataPackets+b.dueIndexes;
+ // A zero-work private read is valid only after the separately verified
+ // historical primary failure and the exact continuation marker.
+ if(r.receipts.length===0){
+  if(!primaryLate||PRIVATE_COUNTS.some(k=>b[k]!==0)||
+     b.dueOperationalMetadataPackets!==0||
+     PRIVATE_STATUS.some(k=>a[k]!==b[k])||
+     r.databaseWritesPossible!==false||
+     r.deadlineDueObservedAtInitialRead!==false||
+     r.deadlineDueObservedDuringSweep!==false)fail("PRIVATE_NO_WORK_RECEIPT");
+  return;
+ }
+ if(r.databaseWritesPossible!==true)fail("PRIVATE_WORK_RECEIPT");
  if(r.deadlineDueObservedAtInitialRead!==(initialHard>0)||
     typeof r.deadlineDueObservedDuringSweep!=="boolean")fail("DEADLINE_EVIDENCE");
  const batchKeys=["runId","observedAtUtc","packets","indexRevisions","earlierIndexRevisionsRetired","claimsPreserved","remainingDuePackets","remainingExpiredHeads","hardDueAtSweep","commitAck","independentAggregateReceiptVerified"];
@@ -187,7 +207,7 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved){
   previous=at;remaining=x.remainingDuePackets;
  }
  const hardDuring=r.receipts.some(x=>x.hardDueAtSweep>0),last=r.receipts.at(-1);
- if(r.deadlineDueObservedDuringSweep!==hardDuring||!(initialHard>0||hardDuring)||
+ if(r.deadlineDueObservedDuringSweep!==hardDuring||(!primaryLate&&!(initialHard>0||hardDuring))||
     r.receipts[0].hardDueAtSweep<initialHard)fail("DEADLINE_EVIDENCE");
  if(packets<b.duePackets||indexes-early<b.dueIndexes||last.remainingDuePackets!==0||last.remainingExpiredHeads!==0)
   fail("CLEANUP_ACCOUNTING");
@@ -201,13 +221,26 @@ export function verifyLatePrivateExpiryRecovery(run,jobs,log,expectedSha,now){
  const checked=Array.isArray(first?.receipts)&&first.receipts.length>0?
   verifyPrimaryCompletedWork(records[0],expectedSha,start):
   {observed:verifyPrimaryNoWork(records[0],expectedSha,start),late:false};
+ let continuation={};
  if(checked.late){
-  // Primary cleanup was acknowledged but the private extension did not run.
-  // Allow only a fresh existing due-only sweep, not replay of the failed run.
-  verifyPrimaryHoldSkip(records[1]);
- }else verifyPrivateCleanup(records[1],expectedSha,checked.observed);
+  // Old target: explicit skip. UV011 target: exact continuation marker
+  // plus independently checked final private receipt. Never infer cleanup
+  // from the marker alone, and never replay the failed run.
+  if(records.length===2){
+   verifyPrimaryHoldSkip(records[1]);
+   continuation={privateExpirySkippedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:false};
+  }else{
+   verifyPrivateContinuationMarker(records[1]);
+   if(time(records[2].receipt?.before?.observedAtUtc)<checked.observed||
+      records[1].at<checked.observed)fail("PRIVATE_CONTINUATION_CLOCK");
+   verifyPrivateCleanup(records[2],expectedSha,checked.observed,{primaryLate:true});
+   continuation={privateExpiryContinuedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:true};
+  }
+ }else{
+  if(records.length!==2)fail("UNEXPECTED_CONTINUATION_MARKER");
+  verifyPrivateCleanup(records[1],expectedSha,checked.observed);
+ }
  return {priorRunId:run.id,primaryJobId:primary.id,phase7JobId:research.id,
   completedAtUtc:new Date(Math.min(time(primary.completed_at),time(research.completed_at))).toISOString(),
-  cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,
-  ...(checked.late?{privateExpirySkippedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:false}:{})};
+  cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,...continuation};
 }

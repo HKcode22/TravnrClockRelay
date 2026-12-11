@@ -1047,3 +1047,26 @@ test("F015/T147 cumulative expiry buckets reject impossible counts and uncertain
   assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log,f.run.head_sha,uv007ExpiryNow),/HOLD_FULL_RETENTION_RECOVERY_/);
  }
 });
+
+// Synthetic prospective UV011 compatibility fixtures, derived from the
+// actual historical primary receipt only. They are not actual private work.
+test("UV011 retained primary failure and separately verified private continuation",()=>{
+ const f=dec10RecoveryFixtures.find(x=>x.run.id===48496274187);
+ const at="2026-12-10T07:31:34.550Z";
+ const before={observedAtUtc:at,duePackets:0,dueIndexes:0,expiredHeads:0,foreignDuePackets:0,foreignDueIndexes:0,claims:10,dueOperationalMetadataPackets:0,deletionStopUnresolved:false};
+ const marker={status:"PRIMARY_DEADLINE_INCIDENT_RETAINED_PRIVATE_FRESH_DUE_ONLY_ALLOWED",providerCalls:0,phase6PaidGo:false};
+ const p={before,after:{...before},dueOperationalMetadataPackets:0,deadlineDueObservedAtInitialRead:false,deadlineDueObservedDuringSweep:false,providerCalls:0,backupOrPitrVerified:false,completeRetentionDeploymentVerified:false,phase6PaidGo:false,status:"PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED",receipts:[],databaseWritesPossible:false,reviewedMainSha:f.run.head_sha};
+ const work=structuredClone(p);work.before.duePackets=2;work.deadlineDueObservedAtInitialRead=true;work.deadlineDueObservedDuringSweep=true;work.databaseWritesPossible=true;work.after.observedAtUtc="2026-12-10T07:31:34.570Z";
+ work.receipts=[{runId:"P6-PRIVATE-SWEEP-00000000-0000-4000-8000-000000000001",observedAtUtc:"2026-12-10T07:31:34.560Z",packets:2,indexRevisions:0,earlierIndexRevisionsRetired:0,claimsPreserved:10,remainingDuePackets:0,remainingExpiredHeads:0,hardDueAtSweep:2,commitAck:true,independentAggregateReceiptVerified:true}];
+ const metadata=structuredClone(work);metadata.before.dueOperationalMetadataPackets=2;metadata.dueOperationalMetadataPackets=2;metadata.deadlineDueObservedAtInitialRead=false;metadata.deadlineDueObservedDuringSweep=false;metadata.receipts[0].hardDueAtSweep=0;
+ const log=(m,q)=>f.log.split("\n").map(line=>line.includes('"status":"PRIVATE_EXPIRY_SKIPPED_PRIMARY_HOLD"')?
+  "2026-12-10T07:31:34.549Z "+JSON.stringify(m)+"\n2026-12-10T07:31:34.580Z "+JSON.stringify(q):line).join("\n");
+ const run=(m,q)=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log(m,q),f.run.head_sha,Date.parse("2026-12-10T08:25:00.000Z"));
+ for(const q of [p,work,metadata]){
+  const x=run(marker,q);assert.equal(x.privateExpiryContinuedAfterPrimaryDeadlineIncident,true);assert.equal(x.fullRetentionCleanupVerified,true);assert.equal(x.deadlineIncidentPreserved,true);assert.equal(x.retentionDeadlineGuaranteed,false);assert.equal(f.run.conclusion,"failure");
+ }
+ for(const [m,q] of [[{...marker,providerCalls:1},p],[{...marker,status:"UNREVIEWED"},p],[{...marker,extra:"unexpected"},p],[marker,{...p,databaseWritesPossible:true}],[marker,{...p,after:{...p.after,deletionStopUnresolved:true}}],[marker,{...p,before:{...p.before,duePackets:1}}],[marker,{...p,reviewedMainSha:"a".repeat(40)}],[marker,{...work,receipts:[{...work.receipts[0],commitAck:false}]}],[marker,{...work,receipts:[{...work.receipts[0],independentAggregateReceiptVerified:false}]}],[marker,{...work,after:{...work.after,duePackets:1}}],[marker,{...work,deadlineDueObservedDuringSweep:false}]]){
+  assert.throws(()=>run(m,q),/HOLD_FULL_RETENTION_RECOVERY_/);
+ }
+ assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log(marker,p).split("\n").filter(x=>!x.includes("PRIVATE_FRESH_DUE_ONLY_ALLOWED")).join("\n"),f.run.head_sha,Date.parse("2026-12-10T08:25:00.000Z")),/HOLD_FULL_RETENTION_RECOVERY_/);
+});

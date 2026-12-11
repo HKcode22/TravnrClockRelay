@@ -410,6 +410,8 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
     lastDone=Date.parse(proof.completedAtUtc);
     emit({status:proof.privateExpirySkippedAfterPrimaryDeadlineIncident===true?
      "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED_PRIVATE_NOT_EXECUTED":
+     proof.privateExpiryContinuedAfterPrimaryDeadlineIncident===true?
+     "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_BOTH_CLEANUPS_VERIFIED":
      "PRIOR_PRIVATE_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED",...proof});
    }else{
    const good=js.filter(j=>j.name==="primary-fids-expiry"&&j.run_id===last.id&&j.head_sha===last.head_sha&&j.run_attempt===1&&j.status==="completed"&&j.conclusion==="success"&&
