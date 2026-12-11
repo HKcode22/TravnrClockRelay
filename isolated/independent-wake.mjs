@@ -19,7 +19,10 @@ export const routes=Object.freeze([
  ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
  // The target owns both signed nonpaid and armed admission; this wake asserts neither.
  ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"RUN_CURRENT_SIGNED_EARLY_DRAW_NO_PROVIDER"}],
- ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
+ ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}],
+ // Existing target expiry flag and restricted expiry actors remain authoritative.
+ // This route cannot collect ADS-B or consume any provider request.
+ ["ADSB_EXPIRY","phase6-adsb-study-flight-collection.yml",{confirm:"RUN_ADSB_DUE_ONLY_EXPIRY"}]
 ].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs)})));
 const id=x=>Number.isSafeInteger(x)&&x>0;
 export function controllerHeartbeatSlot(clock){
@@ -28,6 +31,16 @@ export function controllerHeartbeatSlot(clock){
  let slot=Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate(),d.getUTCHours(),minute>=37?37:7);
  if(minute<7)slot-=30*60000;
  return clock>=slot+5*60000&&clock<slot+30*60000?new Date(slot).toISOString().replace(".000Z","Z"):null;
+}
+// Native ADS-B schedule is :05/:20/:35/:50. Allow a two-minute grace,
+ // then one fresh wake in the same original quarter-hour, never a replay.
+export function adsbExpirySlot(clock){
+ if(typeof clock!=="number"||!Number.isFinite(clock))return null;
+ const step=15*60000,offset=5*60000;
+ const slot=Math.floor((clock-offset)/step)*step+offset;
+ if(clock<slot+2*60000||clock>=slot+step)return null;
+ const d=new Date(slot);
+ return Number.isFinite(d.getTime())?d.toISOString().replace(".000Z","Z"):null;
 }
 export function admitIndependentWake(e,clock){
  const from=Date.parse(e.TRAVNR_ROLLING_POLICY_FROM_UTC),until=Date.parse(e.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
@@ -71,7 +84,10 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   if(reads.some(x=>x.status==="fulfilled"&&x.value))return "ACTIVE_DEFERRED";
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
  }
- const selected=routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
+ const cadenceFor=r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot:r.lane==="ADSB_EXPIRY"?adsbExpirySlot:null;
+ const selected=routes.filter(r=>cadenceFor(r)?cadenceFor(r)(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
+ // Preserve the existing route order for existing lanes. The new expiry-only
+ // wake is selected only within its own slot and cannot grant collection.
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
  // The slowest lane no longer serializes all seven distinct workflows.
@@ -80,9 +96,10 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   try{
    const blocked=await busy(r);
    if(blocked)return {lane:r.lane,status:blocked};
-   if(r.lane==="CONTROLLER_HEARTBEAT"){
+   const cadence=cadenceFor(r);
+   if(cadence){
     try{
-     const query=new URLSearchParams({branch:"main",created:">="+controllerHeartbeatSlot(start),per_page:"1"});
+     const query=new URLSearchParams({branch:"main",created:">="+cadence(start),per_page:"1"});
      const recent=await request("/actions/workflows/"+r.workflow+"/runs?"+query);
      if(!recent.ok)throw Error("RECENT_READ");
      const data=await recent.json();
@@ -91,7 +108,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
     }catch{return {lane:r.lane,status:"RECENT_READ_UNAVAILABLE_DEFERRED"};}
    }
    if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
-   if(r.lane==="CONTROLLER_HEARTBEAT" && controllerHeartbeatSlot(now())!==controllerHeartbeatSlot(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
+   if(cadence && cadence(now())!==cadence(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",{ref:"main",return_run_details:true,inputs:r.inputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
    const j=await res.json(),n=j.workflow_run_id;
