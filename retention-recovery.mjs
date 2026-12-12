@@ -163,7 +163,13 @@ function verifyPrivateContinuationMarker(record){
 function verifyPrivateCleanup(record,expectedSha,primaryObserved,{primaryLate=false}={}){
 
  const r=record.receipt,b=r?.before,a=r?.after;
- if(!exactKeys(r,["before","dueOperationalMetadataPackets","deadlineDueObservedAtInitialRead","providerCalls","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","status","after","receipts","deadlineDueObservedDuringSweep","databaseWritesPossible","reviewedMainSha"])||
+ // Exact historical and current target receipt shapes; the current worker
+ // separately records a hard-due observation at an intermediate readback.
+ // Never discard that evidence merely because a subsequent sweep is clear.
+ const fields=["before","dueOperationalMetadataPackets","deadlineDueObservedAtInitialRead","providerCalls","backupOrPitrVerified","completeRetentionDeploymentVerified","phase6PaidGo","status","after","receipts","deadlineDueObservedDuringSweep","databaseWritesPossible","reviewedMainSha"];
+ const hasReadback=Object.hasOwn(r??{},"deadlineDueObservedAtReadback");
+ if(hasReadback)fields.push("deadlineDueObservedAtReadback");
+ if(!exactKeys(r,fields)||(hasReadback&&typeof r.deadlineDueObservedAtReadback!=="boolean")||
     r.status!=="PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED"||r.reviewedMainSha!==expectedSha||
     r.providerCalls!==0||r.backupOrPitrVerified!==false||r.completeRetentionDeploymentVerified!==false||r.phase6PaidGo!==false||
     typeof r.databaseWritesPossible!=="boolean"||!Array.isArray(r.receipts)||r.receipts.length>4||
@@ -186,7 +192,7 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved,{primaryLate=fa
      PRIVATE_STATUS.some(k=>a[k]!==b[k])||
      r.databaseWritesPossible!==false||
      r.deadlineDueObservedAtInitialRead!==false||
-     r.deadlineDueObservedDuringSweep!==false)fail("PRIVATE_NO_WORK_RECEIPT");
+     r.deadlineDueObservedDuringSweep!==false||r.deadlineDueObservedAtReadback===true)fail("PRIVATE_NO_WORK_RECEIPT");
   return;
  }
  if(r.databaseWritesPossible!==true)fail("PRIVATE_WORK_RECEIPT");
@@ -207,7 +213,9 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved,{primaryLate=fa
   previous=at;remaining=x.remainingDuePackets;
  }
  const hardDuring=r.receipts.some(x=>x.hardDueAtSweep>0),last=r.receipts.at(-1);
- if(r.deadlineDueObservedDuringSweep!==hardDuring||(!primaryLate&&!(initialHard>0||hardDuring))||
+ if(r.deadlineDueObservedDuringSweep!==hardDuring||
+    (!primaryLate&&!(initialHard>0||hardDuring||r.deadlineDueObservedAtReadback===true))||
+    (r.deadlineDueObservedAtReadback===true&&r.receipts.length<2)||
     r.receipts[0].hardDueAtSweep<initialHard)fail("DEADLINE_EVIDENCE");
  if(packets<b.duePackets||indexes-early<b.dueIndexes||last.remainingDuePackets!==0||last.remainingExpiredHeads!==0)
   fail("CLEANUP_ACCOUNTING");

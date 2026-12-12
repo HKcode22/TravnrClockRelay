@@ -1062,11 +1062,46 @@ test("UV011 retained primary failure and separately verified private continuatio
  const log=(m,q)=>f.log.split("\n").map(line=>line.includes('"status":"PRIVATE_EXPIRY_SKIPPED_PRIMARY_HOLD"')?
   "2026-12-10T07:31:34.549Z "+JSON.stringify(m)+"\n2026-12-10T07:31:34.580Z "+JSON.stringify(q):line).join("\n");
  const run=(m,q)=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log(m,q),f.run.head_sha,Date.parse("2026-12-10T08:25:00.000Z"));
- for(const q of [p,work,metadata]){
+ for(const q of [p,work,metadata,...[p,work,metadata].map(x=>({...x,deadlineDueObservedAtReadback:false}))]){
   const x=run(marker,q);assert.equal(x.privateExpiryContinuedAfterPrimaryDeadlineIncident,true);assert.equal(x.fullRetentionCleanupVerified,true);assert.equal(x.deadlineIncidentPreserved,true);assert.equal(x.retentionDeadlineGuaranteed,false);assert.equal(f.run.conclusion,"failure");
  }
- for(const [m,q] of [[{...marker,providerCalls:1},p],[{...marker,status:"UNREVIEWED"},p],[{...marker,extra:"unexpected"},p],[marker,{...p,databaseWritesPossible:true}],[marker,{...p,after:{...p.after,deletionStopUnresolved:true}}],[marker,{...p,before:{...p.before,duePackets:1}}],[marker,{...p,reviewedMainSha:"a".repeat(40)}],[marker,{...work,receipts:[{...work.receipts[0],commitAck:false}]}],[marker,{...work,receipts:[{...work.receipts[0],independentAggregateReceiptVerified:false}]}],[marker,{...work,after:{...work.after,duePackets:1}}],[marker,{...work,deadlineDueObservedDuringSweep:false}]]){
+ for(const [m,q] of [[{...marker,providerCalls:1},p],[{...marker,status:"UNREVIEWED"},p],[{...marker,extra:"unexpected"},p],[marker,{...p,databaseWritesPossible:true}],[marker,{...p,deadlineDueObservedAtReadback:true}],[marker,{...p,after:{...p.after,deletionStopUnresolved:true}}],[marker,{...p,before:{...p.before,duePackets:1}}],[marker,{...p,reviewedMainSha:"a".repeat(40)}],[marker,{...work,receipts:[{...work.receipts[0],commitAck:false}]}],[marker,{...work,receipts:[{...work.receipts[0],independentAggregateReceiptVerified:false}]}],[marker,{...work,after:{...work.after,duePackets:1}}],[marker,{...work,deadlineDueObservedDuringSweep:false}]]){
   assert.throws(()=>run(m,q),/HOLD_FULL_RETENTION_RECOVERY_/);
  }
  assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log(marker,p).split("\n").filter(x=>!x.includes("PRIVATE_FRESH_DUE_ONLY_ALLOWED")).join("\n"),f.run.head_sha,Date.parse("2026-12-10T08:25:00.000Z")),/HOLD_FULL_RETENTION_RECOVERY_/);
+});
+
+// Current target adds one typed readback flag (observed UV017 run 48944610861).
+// Historical failed-run fixtures remain immutable. These are synthetic shape
+// compatibility checks, not proof that this particular failure recurred.
+test("F015 current target readback flag does not block verified continuation or erase incidents",()=>{
+ for(const flag of [false,true]){
+  const f=clone(observed);f.private.deadlineDueObservedAtReadback=flag;
+  const receipt=review(f);assert.equal(receipt.cleanupReadbackVerified,true);
+  assert.equal(receipt.deadlineIncidentPreserved,true);assert.equal(receipt.retentionDeadlineGuaranteed,false);
+ }
+ for(const value of [null,"false",0,{}]){
+  const f=clone(observed);f.private.deadlineDueObservedAtReadback=value;
+  assert.throws(()=>review(f),/HOLD_FULL_RETENTION_RECOVERY_/);
+ }
+ const extra=clone(observed);extra.private.deadlineDueObservedAtReadback=false;extra.private.unreviewed=true;
+ assert.throws(()=>review(extra),/HOLD_FULL_RETENTION_RECOVERY_/);
+ const unknown=clone(observed);unknown.private.deadlineDueObservedAtReadback=true;unknown.private.receipts[1].commitAck=false;
+ assert.throws(()=>review(unknown),/HOLD_FULL_RETENTION_RECOVERY_/);
+ const metadata=clone(observed);
+ metadata.private.before.dueOperationalMetadataPackets=204;metadata.private.dueOperationalMetadataPackets=204;
+ metadata.private.before.dueIndexes=0;metadata.private.before.expiredHeads=0;
+ metadata.private.deadlineDueObservedAtInitialRead=false;metadata.private.deadlineDueObservedDuringSweep=false;
+ metadata.private.receipts[0].indexRevisions=0;
+ metadata.private.receipts.forEach(r=>r.hardDueAtSweep=0);
+ metadata.private.deadlineDueObservedAtReadback=false;
+ assert.throws(()=>review(metadata),/HOLD_FULL_RETENTION_RECOVERY_/);
+ // A hard-due intermediate readback followed by another acknowledged
+ // sweep is a distinct incident even with no hard rows at sweep clocks.
+ metadata.private.deadlineDueObservedAtReadback=true;
+ assert.equal(review(metadata).deadlineIncidentPreserved,true);
+ const one=clone(metadata);one.private.before.duePackets=128;one.private.before.dueOperationalMetadataPackets=128;
+ one.private.dueOperationalMetadataPackets=128;one.private.receipts=one.private.receipts.slice(0,1);
+ one.private.receipts[0].remainingDuePackets=0;
+ assert.throws(()=>review(one),/HOLD_FULL_RETENTION_RECOVERY_/);
 });
