@@ -25,6 +25,10 @@ export const routes=Object.freeze([
  // irreversible area-slot ledger still control all live free GETs.
  ["ADSB_STUDY","phase6-adsb-study-flight-collection.yml",{confirm:"RUN_REVIEWED_ADSB_FREE_SLOT"}]
 ].map(([lane,workflow,inputs])=>Object.freeze({lane,workflow,inputs:Object.freeze(inputs)})));
+// Shared with the read-only cron audit, so an optional scheduled route
+// never becomes a mandatory receipt member on an unrelated wake.
+export const isCadenceGuardedWakeLane=lane=>lane==="CONTROLLER_HEARTBEAT"||lane==="ADSB_STUDY";
+export const isOptionalWakeLane=lane=>lane==="EARLY_DRAW"||isCadenceGuardedWakeLane(lane);
 const id=x=>Number.isSafeInteger(x)&&x>0;
 export function controllerHeartbeatSlot(clock){
  const d=new Date(clock);if(!Number.isFinite(d.getTime()))return null;
@@ -85,7 +89,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
  }
  const slotFor=(lane,at)=>lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(at):lane==="ADSB_STUDY"?adsbStudyFallbackSlot(at):null;
- const guarded=r=>r.lane==="CONTROLLER_HEARTBEAT"||r.lane==="ADSB_STUDY";
+ const guarded=r=>isCadenceGuardedWakeLane(r.lane);
  const selected=routes.filter(r=>guarded(r)?slotFor(r.lane,start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
