@@ -161,7 +161,11 @@ test("ADSB fallback matches native quarter-hour clock, including UTC day crossov
  assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:07:59Z")),null);
  assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:08:00Z")),"2026-11-25T04:05:00Z");
  assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:20:00Z")),null);
- assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T00:00:00Z")),"2026-11-24T23:50:00Z");
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-24T23:59:59Z")),"2026-11-24T23:50:00Z");
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T00:00:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:15:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:18:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:28:00Z")),"2026-11-25T04:20:00Z");
  assert.equal(adsbStudyFallbackSlot(NaN),null);
 });
 test("ADSB uses only the existing independently gated free slot; native/recent run and unavailable history defer locally",async()=>{
@@ -187,7 +191,7 @@ test("ADSB uses only the existing independently gated free slot; native/recent r
  }
 });
 test("ADSB fallback never forwards after its selected slot or retries an uncertain ACK",async()=>{
- const f=fixture(),at=Date.parse("2026-11-25T04:19:59Z");let time=at;
+ const f=fixture(),at=Date.parse("2026-11-25T04:14:59Z");let time=at;
  const fetcher=async(url,init)=>{
   const u=new URL(url);
   if(init.method==="GET"&&u.searchParams.has("created")&&u.pathname.includes("phase6-adsb-study-flight-collection")){

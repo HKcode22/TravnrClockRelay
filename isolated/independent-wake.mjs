@@ -38,8 +38,9 @@ export function controllerHeartbeatSlot(clock){
 // durable target ledger, not this scheduler observation, owns deduplication.
 export function adsbStudyFallbackSlot(clock){
  if(!Number.isFinite(clock))return null;
- const slot=Math.floor((clock-5*60000)/(15*60000))*15*60000+5*60000;
- return clock>=slot+3*60000&&clock<slot+15*60000?new Date(slot).toISOString().replace(".000Z","Z"):null;
+ // Native trigger is five minutes into the actual quarter-hour ledger slot.
+ const actualSlot=Math.floor(clock/(15*60000))*15*60000,slot=actualSlot+5*60000;
+ return clock>=slot+3*60000&&clock<actualSlot+15*60000?new Date(slot).toISOString().replace(".000Z","Z"):null;
 }
 export function admitIndependentWake(e,clock){
  const from=Date.parse(e.TRAVNR_ROLLING_POLICY_FROM_UTC),until=Date.parse(e.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
