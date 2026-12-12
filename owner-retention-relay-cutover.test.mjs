@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
+import {readRelayCutoverActiveCensus,runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr",PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const TARGET="a".repeat(40),HEAD="c".repeat(40),MERGED="d".repeat(40),TREE="e".repeat(40);
 const scope={mode:RELAY_CUTOVER_APPLY,targetMainSha:TARGET,headSha:HEAD,prNumber:32,ciRunId:8000};
-function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDelayMs=0,finalMergeReadDelayMs=0,variableCount=0,mutateVariablePage,releaseScope=scope}={}){
+function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDelayMs=0,finalMergeReadDelayMs=0,variableCount=0,mutateVariablePage,mutateActivePage,releaseScope=scope}={}){
  const base=releaseScope.relayBaseSha??RELAY_OLD_MAIN,targetPr=releaseScope.targetPrNumber??985;
  let clock=Date.parse("2026-11-28T20:00:00Z"),ready=fault!=="draft",quietReads=0,sleeps=0,mergeReads=0;
  if(fault==="nonfiniteClock")clock=NaN;
@@ -103,7 +103,11 @@ function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDe
   if(path.includes("?branch=main&status=")){
    quietReads++;const status=new URL("https://api.github.com/"+path).searchParams.get("status");
    const active=fault==="active"||fault==="activeOnce"&&quietReads===1;
-   return {total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status}]:[]};
+   const targetWorkflow=/\/workflows\/([^/]+)\/runs\?/.exec(path)?.[1];
+   const workflow=targetWorkflow?".github/workflows/"+targetWorkflow:".github/workflows/external-clock.yml";
+   const response={total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000+Number(!!targetWorkflow)+(targetWorkflow?.includes("post")?1:0),head_branch:"main",head_sha:base,path:workflow,created_at:"2026-11-28T19:59:00Z",status,conclusion:null}]:[]};
+   mutateActivePage?.(response,{path,status,quietReads,workflow});
+   return response;
   }
   throw Error("Unknown mock command");
  };
@@ -257,4 +261,30 @@ test("explicit successor target and relay base reuse the same owner cutover; no 
 test("workflow executes owner cutover mocks on every relevant PR path",()=>{
  const y=readFileSync(new URL("./.github/workflows/external-clock.yml",import.meta.url),"utf8");
  assert(y.includes("owner-retention-relay-cutover.mjs"));assert(y.includes(RELAY_CUTOVER_TEST_STEP.replace(/^Run /,"")));
+});
+
+test("short Actions page is retried read-only and never interpreted as an empty census",async()=>{
+ const f=fixture("",{mutateActivePage:(r,{quietReads})=>{if(quietReads===1)r.total_count=1;}});
+ const result=await f.run();
+ assert.equal(result.mergeAttempted,true);assert.equal(f.sleeps(),1);
+ const blocked=fixture("activePage");
+ await assert.rejects(blocked.run(),/ACTIVE_HISTORY_UNVERIFIED$/);
+ assert.equal(blocked.writes.length,0);assert.equal(blocked.sleeps(),2);
+});
+test("a queued row becoming terminal still blocks that snapshot; a fresh complete zero census can proceed",async()=>{
+ const f=fixture("",{mutateActivePage:(r,{quietReads,workflow})=>{if(quietReads===1){
+  r.total_count=1;r.workflow_runs=[{id:7000,head_branch:"main",head_sha:RELAY_OLD_MAIN,path:workflow,created_at:"2026-11-28T19:59:00Z",status:"completed",conclusion:"success"}];
+ }}});
+ assert.equal((await f.run()).mergeAttempted,true);assert.equal(f.sleeps(),1);
+});
+test("read-only census reports actual old queued runs and rejects invalid identities without authorizing cutover",async()=>{
+ const row={id:47900676262,head_branch:"main",head_sha:RELAY_OLD_MAIN,path:".github/workflows/external-clock.yml",created_at:"2026-11-24T19:28:17Z",status:"queued",conclusion:null};
+ const api=async path=>path.startsWith("repos/"+R+"/")&&path.includes("status=queued")?{total_count:1,workflow_runs:[row]}:{total_count:0,workflow_runs:[]};
+ const read=await readRelayCutoverActiveCensus(api);
+ assert.equal(read.complete,true);assert.equal(read.quiescenceProven,false);assert.equal(read.activeOrTransitioning[0].id,row.id);
+ const truncated=await readRelayCutoverActiveCensus(async path=>path.startsWith("repos/"+R+"/")&&path.includes("status=queued")?{total_count:1,workflow_runs:[]}:{total_count:0,workflow_runs:[]});
+ assert.equal(truncated.complete,false);assert.equal(truncated.quiescenceProven,false);
+ for(const patch of [{head_branch:"other"},{head_sha:"unknown"},{path:"unknown"},{status:"unknown"},{created_at:"invalid"},{conclusion:"success"}]){
+  await assert.rejects(readRelayCutoverActiveCensus(async path=>path.startsWith("repos/"+R+"/")&&path.includes("status=queued")?{total_count:1,workflow_runs:[{...row,...patch}]}:{total_count:0,workflow_runs:[]}),/ACTIVE_HISTORY_UNVERIFIED$/);
+ }
 });

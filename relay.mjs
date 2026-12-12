@@ -400,7 +400,7 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
    let lastDone;
    if(last.conclusion==="failure"){
     // Preserve the failed deadline observation. Only the exact independently
-    // read-back late-private cleanup may permit the NEXT existing due-only
+    // read-back recognized retention cleanup may permit the NEXT existing due-only
     // sweep. Unknown commits, other failures and paid routes remain held.
     const body={total_count:js.length,jobs:js};
     const primary=selectLatePrivateExpiryPrimaryJob(last,body,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,now());
@@ -408,7 +408,11 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
     const log=await readPrimaryVerifyLog(fetcher,env.TRAVNR_TARGET_ACTIONS_TOKEN,primary.id);
     const proof=verifyLatePrivateExpiryRecovery(last,body,log,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,now());
     lastDone=Date.parse(proof.completedAtUtc);
-    emit({status:"PRIOR_PRIVATE_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED",...proof});
+    emit({status:proof.privateExpirySkippedAfterPrimaryDeadlineIncident===true?
+     "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED_PRIVATE_NOT_EXECUTED":
+     proof.privateExpiryContinuedAfterPrimaryDeadlineIncident===true?
+     "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_BOTH_CLEANUPS_VERIFIED":
+     "PRIOR_PRIVATE_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED",...proof});
    }else{
    const good=js.filter(j=>j.name==="primary-fids-expiry"&&j.run_id===last.id&&j.head_sha===last.head_sha&&j.run_attempt===1&&j.status==="completed"&&j.conclusion==="success"&&
      j.steps?.filter(s=>s.name==="Verify exact main and execute only bounded primary FIDS expiry"&&s.status==="completed"&&s.conclusion==="success").length===1);

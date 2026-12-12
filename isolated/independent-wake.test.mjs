@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
+import {adsbStudyFallbackSlot,controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
 const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:10:00.000Z");
 const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:"HKcode22/TravnrClockRelay",GITHUB_REF:"refs/heads/main",
  GITHUB_EVENT_NAME:"workflow_dispatch",GITHUB_RUN_ATTEMPT:"1",GITHUB_RUN_ID:"12345",GITHUB_SHA:relay,
@@ -15,7 +15,12 @@ function fixture({fault,drift=false,busy,readFail}={}){
   if(init.method==="GET"){
    if(url.endsWith("/git/ref/heads/main"))return Response.json({object:{sha:drift?"0".repeat(40):target}});
    const u=new URL(url),r=routes.find(r=>u.pathname.endsWith("/"+r.workflow+"/runs"));
-   assert(r);assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
+   assert(r);
+   if(u.searchParams.has("created")){
+    assert.equal(r.lane,"ADSB_STUDY");
+    return Response.json({total_count:0,workflow_runs:[]});
+   }
+   assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
    assert.equal(u.searchParams.get("per_page"),"1");
    if(r.lane===readFail)throw Error("fixture active read unavailable");
    // Inconsistent page length is deliberately not a global hold.
@@ -31,10 +36,10 @@ function fixture({fault,drift=false,busy,readFail}={}){
  };
  return {calls,fetcher};
 }
-test("one independent wake per reviewed route, no run-history requests",async()=>{
+test("one independent wake per reviewed route, only the existing cadence-specific recent check",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
- assert.equal(out.lanes.length,7);assert.equal(f.calls.length,43);
- assert.equal(new Set(f.calls.filter(x=>x.method==="POST").map(x=>x.url)).size,7);
+ assert.equal(out.lanes.length,8);assert.equal(f.calls.length,50);
+ assert.equal(new Set(f.calls.filter(x=>x.method==="POST").map(x=>x.url)).size,8);
  assert(out.lanes.every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
  assert.equal(out.providerCalls,0);assert.equal(out.paidAuthorityGranted,false);
 });
@@ -42,7 +47,7 @@ test("uncertain SOURCE/POST parent acknowledgment does not block other lanes and
  const f=fixture({fault:"SOURCE_POST"}),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
  assert.equal(out.lanes[0].status,"ACK_UNKNOWN_OR_REFUSED");
  assert(out.lanes.slice(1).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
- assert.equal(f.calls.length,43);
+ assert.equal(f.calls.length,50);
 });
 test("separate executable pin, target main drift, scope, credential and policy checks",async()=>{
  for(const e of [{...env,GITHUB_RUN_ATTEMPT:"2"},{...env,TRAVNR_RELAY_ROLLING_ENABLED:"0"},{...env,DATABASE_URL:"not allowed"},{...env,TRAVNR_RELAY_ROLLING_ROUTE:"DIRECT_TICK"},{...env,P6_RELAY_APPROVED_EXECUTABLE_SHA:target}]){
@@ -60,7 +65,7 @@ test("S025/S026 forwards only the neutral existing early draw cycle, never claim
 });
 test("early draw only near original six-slot clock, all other lanes unaffected",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:40:00.000Z")});
- assert.equal(out.lanes.length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
+ assert.equal(out.lanes.length,7);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
 });
 
 test("active count mismatch is local; an unavailable active read defers only its own route",async()=>{
@@ -68,7 +73,7 @@ test("active count mismatch is local; an unavailable active read defers only its
  assert.equal(out.lanes[0].status,"ACTIVE_DEFERRED");
  assert.equal(out.lanes.find(x=>x.lane==="T24").status,"ACTIVE_READ_UNAVAILABLE_DEFERRED");
  assert(out.lanes.filter(x=>!["SOURCE_POST","T24"].includes(x.lane)).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
- assert.equal(f.calls.filter(x=>x.method==="POST").length,5);
+ assert.equal(f.calls.filter(x=>x.method==="POST").length,6);
 });
 
 test("slow first route cannot serialize its paired independent lane; concurrency stays bounded",async()=>{
@@ -85,7 +90,7 @@ test("slow first route cannot serialize its paired independent lane; concurrency
  release();
  const result=await pending;
  assert.deepEqual(result.lanes.map(x=>x.lane),routes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT").map(x=>x.lane));
- assert.equal(f.calls.filter(x=>x.method==="POST").length,7);
+ assert.equal(f.calls.filter(x=>x.method==="POST").length,8);
 });
 test("deadline crossed during active reads prevents a POST, never retries",async()=>{
  const f=fixture();let time=clock;
@@ -124,6 +129,7 @@ test("existing heartbeat and unavailable history defer only health lane",async()
   const fetcher=async(url,init)=>{
    const u=new URL(url);
    if(init.method==="GET"&&u.searchParams.has("created")){
+    if(u.pathname.includes("phase6-adsb-study-flight-collection"))return f.fetcher(url,init);
     assert.equal(u.searchParams.get("created"),">=2026-11-25T04:07:00Z");
     if(fail)throw Error("unavailable");
     return Response.json({total_count:1,workflow_runs:[{id:99}]});
@@ -149,4 +155,55 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  const out=await independentWake(env,{fetcher,now:()=>time});
  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+});
+
+test("ADSB fallback matches native quarter-hour clock, including UTC day crossover",()=>{
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:07:59Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:08:00Z")),"2026-11-25T04:05:00Z");
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:20:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-24T23:59:59Z")),"2026-11-24T23:50:00Z");
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T00:00:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:15:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:18:00Z")),null);
+ assert.equal(adsbStudyFallbackSlot(Date.parse("2026-11-25T04:28:00Z")),"2026-11-25T04:20:00Z");
+ assert.equal(adsbStudyFallbackSlot(NaN),null);
+});
+test("ADSB uses only the existing independently gated free slot; native/recent run and unavailable history defer locally",async()=>{
+ for(const mode of ["none","recent","unavailable"]){
+  const f=fixture();
+  const fetcher=async(url,init)=>{
+   const u=new URL(url);
+   if(init.method==="GET"&&u.pathname.includes("phase6-adsb-study-flight-collection")&&u.searchParams.has("created")){
+    assert.equal(u.searchParams.get("created"),">=2026-11-25T04:05:00Z");
+    if(mode==="unavailable")throw Error("fixture");
+    if(mode==="recent")return Response.json({total_count:1,workflow_runs:[{id:123}]});
+   }
+   return f.fetcher(url,init);
+  };
+  const out=await independentWake(env,{fetcher,now:()=>clock});
+  const adsb=out.lanes.find(x=>x.lane==="ADSB_STUDY");
+  assert.equal(adsb.status,mode==="none"?"ACK_NOT_COLLECTION_PROOF":mode==="recent"?"RECENT_RUN_DEFERRED":"RECENT_READ_UNAVAILABLE_DEFERRED");
+  const posts=f.calls.filter(x=>x.method==="POST"&&x.url.includes("phase6-adsb-study-flight-collection"));
+  assert.equal(posts.length,mode==="none"?1:0);
+  if(posts.length)assert.deepEqual(JSON.parse(posts[0].body),{ref:"main",return_run_details:true,inputs:{confirm:"RUN_REVIEWED_ADSB_FREE_SLOT"}});
+  assert(out.lanes.filter(x=>x.lane!=="ADSB_STUDY").every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+  assert.equal(out.providerCalls,0);assert.equal(out.databaseWrites,0);assert.equal(out.paidAuthorityGranted,false);
+ }
+});
+test("ADSB fallback never forwards after its selected slot or retries an uncertain ACK",async()=>{
+ const f=fixture(),at=Date.parse("2026-11-25T04:14:59Z");let time=at;
+ const fetcher=async(url,init)=>{
+  const u=new URL(url);
+  if(init.method==="GET"&&u.searchParams.has("created")&&u.pathname.includes("phase6-adsb-study-flight-collection")){
+   time+=1000;return Response.json({total_count:0,workflow_runs:[]});
+  }
+  if(init.method==="GET"&&u.searchParams.has("created"))return Response.json({total_count:0,workflow_runs:[]});
+  return f.fetcher(url,init);
+ };
+ const r=await independentWake(env,{fetcher,now:()=>time});
+ assert.equal(r.lanes.find(x=>x.lane==="ADSB_STUDY").status,"CADENCE_EXPIRED_DEFERRED");
+ assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("phase6-adsb-study-flight-collection")));
+ const bad=fixture({fault:"ADSB_STUDY"}),x=await independentWake(env,{fetcher:bad.fetcher,now:()=>clock});
+ assert.equal(x.lanes.find(x=>x.lane==="ADSB_STUDY").status,"ACK_UNKNOWN_OR_REFUSED");
+ assert.equal(bad.calls.filter(x=>x.method==="POST"&&x.url.includes("phase6-adsb-study-flight-collection")).length,1);
 });
