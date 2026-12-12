@@ -20,6 +20,44 @@ const ACTIVE=["queued","in_progress","waiting","requested","pending"];
 const SHA=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
 const ID=x=>Number.isSafeInteger(x)&&x>0;
 const fail=reason=>{throw Error("HOLD_RETENTION_RELAY_CUTOVER_"+reason);};
+const ACTIVE_SCOPES=[
+ {repo:R,path:"repos/"+R+"/actions/runs",workflow:null},
+ ...["phase5-one-signed-day-source-child-dispatch.yml","phase5-one-signed-future-post-v0083-main-manual.yml"].map(workflow=>({
+  repo:T,path:"repos/"+T+"/actions/workflows/"+workflow+"/runs",workflow:".github/workflows/"+workflow}))
+];
+const iso=x=>typeof x==="string"&&Number.isFinite(Date.parse(x));
+// A status-filtered Actions response is not atomic. A row may become
+// terminal (or move between active states) while the list is being formed.
+// Keep every such row as a conservative drain blocker for this snapshot.
+// Only a fresh COMPLETE zero-row census can authorize quiescence.
+export async function readRelayCutoverActiveCensus(api){
+ if(typeof api!=="function")fail("ACTIVE_HISTORY_UNVERIFIED");
+ const observed=new Map(),incomplete=[],transitions=[];
+ for(const scope of ACTIVE_SCOPES)for(const listedBy of ACTIVE){
+  const r=await api(scope.path+"?branch=main&status="+listedBy+"&per_page=100");
+  if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||!Array.isArray(r.workflow_runs)||
+     r.workflow_runs.length>100||r.workflow_runs.length>r.total_count||
+     new Set(r.workflow_runs.map(x=>x?.id)).size!==r.workflow_runs.length||
+     r.workflow_runs.some(x=>!ID(x?.id)||x.head_branch!=="main"||!SHA(x.head_sha)||
+      typeof x.path!=="string"||!/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(x.path)||
+      scope.workflow!==null&&x.path!==scope.workflow||!iso(x.created_at)||
+      ![...ACTIVE,"completed"].includes(x.status)||
+      (x.status==="completed"?typeof x.conclusion!=="string"||!x.conclusion:x.conclusion!==null)))
+   fail("ACTIVE_HISTORY_UNVERIFIED");
+  if(r.total_count!==r.workflow_runs.length){
+   incomplete.push({repo:scope.repo,workflow:scope.workflow,listedBy,total:r.total_count,rows:r.workflow_runs.length});
+  }
+  for(const x of r.workflow_runs){
+   const key=scope.repo+":"+x.id,prior=observed.get(key);
+   if(prior&&(prior.path!==x.path||prior.headSha!==x.head_sha||prior.createdAtUtc!==x.created_at))
+    fail("ACTIVE_HISTORY_UNVERIFIED");
+   if(x.status!==listedBy)transitions.push({repo:scope.repo,id:x.id,listedBy,observedStatus:x.status});
+   observed.set(key,{repo:scope.repo,id:x.id,path:x.path,headSha:x.head_sha,createdAtUtc:x.created_at,status:x.status});
+  }
+ }
+ return {complete:incomplete.length===0,activeOrTransitioning:[...observed.values()].sort((a,b)=>a.repo.localeCompare(b.repo)||a.id-b.id),
+  incomplete,transitions,quiescenceProven:incomplete.length===0&&observed.size===0};
+}
 
 export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
  const {mode,targetMainSha,headSha,prNumber,ciRunId,relayBaseSha=RELAY_OLD_MAIN,targetPrNumber=985}=scope??{};
@@ -76,22 +114,21 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   return relay.filter(row=>row.values.has(PIN));
  };
  const quiet=async()=>{
-  // Existing paid children must be drained; flags alone are not that evidence.
-  const endpoints=["repos/"+R+"/actions/runs",
-   "repos/"+T+"/actions/workflows/phase5-one-signed-day-source-child-dispatch.yml/runs",
-   "repos/"+T+"/actions/workflows/phase5-one-signed-future-post-v0083-main-manual.yml/runs"];
-  const until=now()+180000;
+  // Existing paid children must be drained; flags alone are not evidence.
+  // A short/count-changing page is retryable READ ONLY, never zero active.
+  // Preserve the original 180-second/37-observation bound and no-cancel rule.
+  const started=now(),until=started+180000;
+  let incompleteAttempts=0,last=started;
   for(let attempt=0;attempt<37;attempt++){
-   let active=0;
-   for(const endpoint of endpoints)for(const state of ACTIVE){
-    const r=await api(endpoint+"?branch=main&status="+state+"&per_page=100");
-    if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||r.total_count>100||!Array.isArray(r.workflow_runs)||
-       r.workflow_runs.length!==r.total_count||new Set(r.workflow_runs.map(x=>x?.id)).size!==r.workflow_runs.length||
-       r.workflow_runs.some(x=>!ID(x?.id)||x.status!==state||x.head_branch!=="main"))fail("ACTIVE_HISTORY_UNVERIFIED");
-    active+=r.total_count;
-   }
-   if(active===0)return;
-   if(attempt===36||now()+5000>until)fail("ACTIVE_WORK_NO_CANCEL");
+   const census=await readRelayCutoverActiveCensus(api),at=now();
+   if(census.quiescenceProven)return; // independent final pin/merge clocks remain mandatory
+   if(!Number.isFinite(at)||!Number.isFinite(started)||at<last||at>until)fail("ACTIVE_HISTORY_UNVERIFIED");
+   last=at;
+   if(!census.complete){
+    incompleteAttempts++;
+    if(incompleteAttempts>=3)fail("ACTIVE_HISTORY_UNVERIFIED");
+   }else incompleteAttempts=0;
+   if(attempt===36||at+5000>until)fail(census.complete?"ACTIVE_WORK_NO_CANCEL":"ACTIVE_HISTORY_UNVERIFIED");
    await sleep(5000);
   }
  };
@@ -187,9 +224,16 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{return JSON.parse(r.stdout);}catch{if(args[0]==="api")fail("GH_JSON");return null;}
  };
  try{
+  if(mode==="DIAGNOSE_RELAY_CUTOVER_ACTIVE_READONLY"&&process.argv.length===3){
+   if((await gh(["api","--method","GET","user"]))?.login!=="HKcode22")fail("OWNER_LOGIN");
+   const census=await readRelayCutoverActiveCensus(path=>gh(["api","--method","GET",path]));
+   console.log(JSON.stringify({status:"RELAY_CUTOVER_ACTIVE_CENSUS_READONLY",...census,githubWrites:0,cancelledRuns:0,providerCalls:0,databaseWrites:0}));
+   if(!census.quiescenceProven)process.exitCode=2;
+  }else{
   if(extra.length||!/^\d+$/.test(prText??"")||!/^\d+$/.test(ciText??"")||
     (baseText!==undefined||targetPrText!==undefined)&&(!SHA(baseText)||!/^\d+$/.test(targetPrText??"")))fail("ARGUMENTS");
   console.log(JSON.stringify(await runOwnerRetentionRelayCutover({mode,targetMainSha,headSha,prNumber:Number(prText),ciRunId:Number(ciText),
    ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh})));
+  }
  }catch(e){console.error(/^HOLD_RETENTION_RELAY_CUTOVER_[A-Z0-9_]+$/.test(e?.message??"")?e.message:"HOLD_RETENTION_RELAY_CUTOVER_REDACTED_NO_RETRY");process.exitCode=2;}
 }
