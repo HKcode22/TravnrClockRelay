@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
+import {runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr",PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const TARGET="a".repeat(40),HEAD="c".repeat(40),MERGED="d".repeat(40),TREE="e".repeat(40);
 const scope={mode:RELAY_CUTOVER_APPLY,targetMainSha:TARGET,headSha:HEAD,prNumber:32,ciRunId:8000};
@@ -257,4 +257,47 @@ test("explicit successor target and relay base reuse the same owner cutover; no 
 test("workflow executes owner cutover mocks on every relevant PR path",()=>{
  const y=readFileSync(new URL("./.github/workflows/external-clock.yml",import.meta.url),"utf8");
  assert(y.includes("owner-retention-relay-cutover.mjs"));assert(y.includes(RELAY_CUTOVER_TEST_STEP.replace(/^Run /,"")));
+});
+
+// Relay-only handover after a real target restoration: preserve all three
+// active route controls; no synthetic pause, target write or dispatch.
+const ACTIVE_TARGET_SCOPE={...scope,mode:RELAY_CUTOVER_APPLY_ACTIVE,relayBaseSha:"b".repeat(40),targetPrNumber:1087,prNumber:42};
+const TARGET_ROUTE_KEYS=["P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED","P6_PRIVATE_POST_PARENT_ENABLED","P6_NONPAID_SOURCE_SCHEDULE_ENABLED"];
+function activeTargetFixture(fault="",opts={}){
+ const f=fixture(fault,{...opts,releaseScope:ACTIVE_TARGET_SCOPE});
+ for(const key of TARGET_ROUTE_KEYS){
+  f.tables.get("repos/"+T+"/actions/variables")[key]="true";
+  f.tables.get("repos/"+T+"/environments/phase6-protected-runtime/variables")[key]="true";
+ }
+ return f;
+}
+test("active target relay-only successor preserves exact enabled target controls",async()=>{
+ const f=activeTargetFixture(),r=await f.run();
+ assert.equal(r.status,"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_TARGET_ROUTES_UNCHANGED_ACTIVE");
+ assert.equal(r.paidRouteChanges,0);assert.equal(r.workflowDispatches,0);assert.equal(r.cancelledRuns,0);
+ assert.ok(f.calls.some(x=>x[3]?.includes("phase5-source-upcoming-queue-main-scheduled-readonly.yml/runs?")));
+ assert.ok(f.calls.some(x=>x[3]?.includes("phase6-nonpaid-source-day-prepare-publish.yml/runs?")));
+ assert.ok(f.calls.filter(x=>x[0]==="api"&&x[3].startsWith("repos/"+T+"/")).every(x=>x[2]==="GET"));
+ for(const path of ["repos/"+T+"/actions/variables","repos/"+T+"/environments/phase6-protected-runtime/variables"])
+  for(const key of TARGET_ROUTE_KEYS)assert.equal(f.tables.get(path)[key],"true");
+});
+for(const [where,mode] of [["repo","false"],["protected","false"],["protected","absent"]])
+ test("active target rejects "+where+" "+mode+" route before merge",async()=>{
+  const f=activeTargetFixture(),path="repos/"+T+(where==="repo"?"/actions/variables":"/environments/phase6-protected-runtime/variables");
+  const row=f.tables.get(path);if(mode==="absent")delete row[TARGET_ROUTE_KEYS[0]];else row[TARGET_ROUTE_KEYS[0]]=mode;
+  await assert.rejects(f.run(),/TARGET_ROUTE_STATE/);assert.equal(f.writes.length,0);
+ });
+test("active target refuses legacy route and waits without canceling active work",async()=>{
+ const f=activeTargetFixture("legacy");await assert.rejects(f.run(),/TARGET_LEGACY_PAID_ROUTE/);assert.equal(f.writes.length,0);
+ const g=activeTargetFixture("active");await assert.rejects(g.run(),/ACTIVE_WORK_NO_CANCEL/);assert.equal(g.writes.length,0);
+});
+test("active target exact merged recovery only converges outstanding relay pins",async()=>{
+ const f=activeTargetFixture("pinUnknown");await assert.rejects(f.run(),/PIN_WRITE_UNKNOWN_USE_EXACT_RECOVERY/);
+ const r=await f.run(RELAY_CUTOVER_RECOVER_ACTIVE);assert.equal(r.mergeAttempted,false);assert.equal(r.variableUpdates,2);
+ assert.equal(f.writes.filter(x=>x[0]==="pr").length,1);
+ assert.ok(f.writes.filter(x=>x[2]==="PATCH").every(x=>x[3].startsWith("repos/"+R+"/")&&x[3].endsWith("/"+PIN)));
+});
+test("active target mode requires explicit exact successor scope and cannot replace paused mode",async()=>{
+ const f=fixture("",{releaseScope:{...scope,mode:RELAY_CUTOVER_APPLY_ACTIVE}});await assert.rejects(f.run(),/SCOPE/);assert.equal(f.writes.length,0);
+ const g=activeTargetFixture();await assert.rejects(g.run(RELAY_CUTOVER_APPLY),/TARGET_ROUTE_STATE/);assert.equal(g.writes.length,0);
 });

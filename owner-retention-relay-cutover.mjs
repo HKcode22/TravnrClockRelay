@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Owner-only exact relay release after an independently identified paused target cutover.
+/** Owner-only exact relay release after an independently identified target cutover.
  * Only the reviewed relay merge and existing executable-pin values change.
  * No provider/DB access, route change, secret access, dispatch or cancellation.
  */
@@ -8,6 +8,9 @@ import {pathToFileURL} from "node:url";
 export const RELAY_OLD_MAIN="2d96b22345908aa4334335aa899aec71b2fec2cb";
 export const RELAY_CUTOVER_APPLY="APPLY_EXACT_RETENTION_RELAY_SUCCESSOR";
 export const RELAY_CUTOVER_RECOVER="RECOVER_EXACT_MERGED_RETENTION_RELAY_SUCCESSOR";
+// Explicit active-target mode: relay-only handover; no target route mutation.
+export const RELAY_CUTOVER_APPLY_ACTIVE="APPLY_EXACT_RETENTION_RELAY_SUCCESSOR_TARGET_ACTIVE";
+export const RELAY_CUTOVER_RECOVER_ACTIVE="RECOVER_EXACT_MERGED_RETENTION_RELAY_SUCCESSOR_TARGET_ACTIVE";
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr";
 const PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const CI_PATH=".github/workflows/external-clock.yml";
@@ -26,7 +29,10 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  // Historical callers retain the exact historical defaults. Any successor
  // supplies both reviewed authorities; a mixed default/explicit scope is
  // not sufficient evidence of an independently identified release.
- if(![RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER].includes(mode)||!SHA(targetMainSha)||
+ const activeTarget=[RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE].includes(mode);
+ const applying=[RELAY_CUTOVER_APPLY,RELAY_CUTOVER_APPLY_ACTIVE].includes(mode);
+ if(![RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE].includes(mode)||!SHA(targetMainSha)||
+    activeTarget&&(!Object.hasOwn(scope??{},"relayBaseSha")||!Object.hasOwn(scope??{},"targetPrNumber"))||
     !SHA(relayBaseSha)||!SHA(headSha)||headSha===relayBaseSha||!ID(prNumber)||prNumber<=31||!ID(ciRunId)||
     !ID(targetPrNumber)||Object.hasOwn(scope??{},"relayBaseSha")!==Object.hasOwn(scope??{},"targetPrNumber")||
     typeof gh!=="function")fail("SCOPE");
@@ -49,8 +55,13 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   const target=await api("repos/"+T+"/pulls/"+targetPrNumber);
   if(target?.merged!==true||target.state!=="closed"||target.merge_commit_sha!==targetMainSha)fail("TARGET_NOT_EXACT_MERGED");
   const t=[await vars(T),await vars(T,"phase6-protected-runtime")];
+  const routes=["P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED","P6_PRIVATE_POST_PARENT_ENABLED","P6_NONPAID_SOURCE_SCHEDULE_ENABLED"];
+  const expectedRoute=activeTarget?"true":"false";
+  for(const key of routes){
+   if(t[0].values.get(key)!==expectedRoute||
+     (activeTarget?t[1].values.get(key)!==expectedRoute:t[1].values.has(key)&&t[1].values.get(key)!==expectedRoute))fail("TARGET_ROUTE_STATE");
+  }
   const targetExpected={
-   P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED:"false",P6_PRIVATE_POST_PARENT_ENABLED:"false",P6_NONPAID_SOURCE_SCHEDULE_ENABLED:"false",
    P6_PHASE5B_RUNTIME_EXECUTABLE_SHA:targetMainSha,P5_PRIMARY_FIDS_EXPIRY_APPROVED_MAIN_SHA:targetMainSha,P7_EXPIRY_APPROVED_MAIN_SHA:targetMainSha,
    P5_PRIMARY_FIDS_EXPIRY_ENABLED:"true",P5_PRIMARY_FIDS_BACKSTOP_ENABLED:"true",P6_FULL_RETENTION_BACKSTOP_ENABLED:"true",P7_EXPIRY_ENABLED:"true",
    P5_PRIMARY_FIDS_EXPIRY_APPROVAL:"APPLY_REVIEWED_PRIMARY_FIDS_EXPIRY_ONLY_NO_PROVIDER",
@@ -77,9 +88,13 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  };
  const quiet=async()=>{
   // Existing paid children must be drained; flags alone are not that evidence.
+  // For the active-target mode also observe the current parent/preparation lanes.
+  // This is a bounded observation, not a lock or permission to cancel a worker.
   const endpoints=["repos/"+R+"/actions/runs",
    "repos/"+T+"/actions/workflows/phase5-one-signed-day-source-child-dispatch.yml/runs",
    "repos/"+T+"/actions/workflows/phase5-one-signed-future-post-v0083-main-manual.yml/runs"];
+  if(activeTarget)endpoints.push("repos/"+T+"/actions/workflows/phase5-source-upcoming-queue-main-scheduled-readonly.yml/runs",
+   "repos/"+T+"/actions/workflows/phase6-nonpaid-source-day-prepare-publish.yml/runs");
   const until=now()+180000;
   for(let attempt=0;attempt<37;attempt++){
    let active=0;
@@ -130,7 +145,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  const commit=await api("repos/"+R+"/git/commits/"+headSha);
  if(commit?.sha!==headSha||!SHA(commit.tree?.sha))fail("HEAD_TREE");
  let p=await pr(),newMain,mergeAttempted=false;
- if(mode===RELAY_CUTOVER_APPLY){
+ if(applying){
   if(p.state!=="open"||p.merged!==false||await main(R)!==relayBaseSha)fail("OPEN_RELEASE_REQUIRED_NO_REPLAY");
   if(p.draft!==false||p.mergeable!==true||p.auto_merge!==null)fail("OWNER_READY_OR_EXACT_PR_REQUIRED");
   if((await api("repos/"+R))?.allow_merge_commit!==true)fail("MERGE_METHOD");
@@ -173,7 +188,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  }
  const final=await verifyVariables([newMain]);
  if(JSON.stringify(paths)!==JSON.stringify(final.map(x=>x.path).sort())||await main(R)!==newMain)fail("FINAL_READBACK");
- return {status:"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_WITH_PAID_ROUTES_PAUSED",targetMainSha,relayMainSha:newMain,
+ return {status:activeTarget?"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_TARGET_ROUTES_UNCHANGED_ACTIVE":"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_WITH_PAID_ROUTES_PAUSED",targetMainSha,relayMainSha:newMain,
   prNumber,ciRunId,targetPrNumber,relayBaseSha,mergeAttempted,variableUpdates,paidRouteChanges:0,providerCalls:0,databaseWrites:0,
   workflowDispatches:0,cancelledRuns:0,actualNextRetentionExecutionVerified:false};
 }
