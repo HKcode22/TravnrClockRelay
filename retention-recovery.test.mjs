@@ -1325,3 +1325,22 @@ test("F015/W067/H067 T255: actual UV019 three-packet late cleanup permits only f
   assert.throws(()=>verify(x),/HOLD_FULL_RETENTION_RECOVERY_/);
  }
 });
+
+
+// Synthetic two-batch primary backlog matching the owner's observed count of
+// 40. Reuses the actual receipt envelope, not a claim of a new production run.
+test("F015 W067/H067 T255: positive 32+8 primary accounting permits a verified empty continuation, never missing work",()=>{
+ const f=structuredClone(uv019Dec13RetentionIncident),lines=f.log.split("\n"),at=lines[0].indexOf("{");
+ const p=JSON.parse(lines[0].slice(at));
+ p.before={...p.before,liveOriginals:44,eligibleOriginals:40,hardDueOriginals:40,eligibleNextHour:4,hardDueNextHour:0};
+ p.after={...p.before,observedAtUtc:"2026-12-13T04:20:05.800Z",liveOriginals:4,eligibleOriginals:0,hardDueOriginals:0};
+ p.deadlineEvidenceHold=true;p.databaseWritesPossible=true;
+ const batch=(i,count,left,clock)=>({runId:"P5-PRIMARY-FIDS-SWEEP-00000000-0000-4000-8000-00000000000"+i,originalsCleared:count,populationCleared:count,tombstones:count*2,remainingEligibleAtCutoff:left,remainingHardDueAtCutoff:left,earliestClearedHardDeadlineUtc:count?"2026-12-13T04:19:00.000Z":null,commitAck:true,independentReadback:true,readbackObservedAtUtc:clock,deadlineEvidenceHold:count>0});
+ p.receipts=[batch(1,32,8,"2026-12-13T04:20:05.650Z"),batch(2,8,0,"2026-12-13T04:20:05.730Z"),batch(3,0,0,p.after.observedAtUtc)];
+ const marker='2026-12-13T04:20:06.0000000Z '+JSON.stringify({status:"PRIMARY_DEADLINE_INCIDENT_RETAINED_PRIVATE_FRESH_DUE_ONLY_ALLOWED",providerCalls:0,phase6PaidGo:false});
+ const verify=x=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,[lines[0].slice(0,at)+JSON.stringify(x),marker,lines[1],lines[2]].join("\n"),f.run.head_sha,Date.parse("2026-12-13T11:02:00.000Z"));
+ const out=verify(p);assert.equal(out.cleanupReadbackVerified,true);assert.equal(out.deadlineIncidentPreserved,true);assert.equal(out.retentionDeadlineGuaranteed,false);
+ for(const mutate of [x=>x.receipts.splice(1,1),x=>x.receipts.unshift(x.receipts.pop()),x=>x.receipts[2].commitAck=false,x=>x.receipts[2].independentReadback=false,x=>x.receipts[2].populationCleared=1,x=>x.receipts[2].remainingEligibleAtCutoff=1,x=>x.receipts[2].readbackObservedAtUtc=x.receipts[1].readbackObservedAtUtc,x=>x.receipts[2].earliestClearedHardDeadlineUtc=x.receipts[1].earliestClearedHardDeadlineUtc,x=>x.receipts[2].deadlineEvidenceHold=true,x=>x.after.liveOriginals=3]){
+  const bad=structuredClone(p);mutate(bad);assert.throws(()=>verify(bad),/HOLD_FULL_RETENTION_RECOVERY_/);
+ }
+});

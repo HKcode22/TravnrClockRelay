@@ -124,19 +124,29 @@ function verifyPrimaryCompletedWork(record,expectedSha,start){
     time(b.observedAtUtc)<start||time(a.observedAtUtc)<time(b.observedAtUtc)||time(a.observedAtUtc)>record.at)
   fail("PRIMARY_WORK_RECEIPT");
  const keys=["runId","originalsCleared","populationCleared","tombstones","remainingEligibleAtCutoff","remainingHardDueAtCutoff","earliestClearedHardDeadlineUtc","commitAck","independentReadback","readbackObservedAtUtc","deadlineEvidenceHold"];
- const seen=new Set();let previous=time(b.observedAtUtc),remaining=b.eligibleOriginals,cleared=0,late=b.hardDueOriginals>0;
+ const seen=new Set();let previous=time(b.observedAtUtc),remaining=b.eligibleOriginals,cleared=0,late=b.hardDueOriginals>0,priorEmpty=false;
  for(const x of r.receipts){
   const at=time(x?.readbackObservedAtUtc),deadline=time(x?.earliestClearedHardDeadlineUtc);
   if(!exactKeys(x,keys)||!/^P5-PRIMARY-FIDS-SWEEP-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x.runId??"")||seen.has(x.runId)||
-     !Number.isFinite(at)||at<previous||at>time(a.observedAtUtc)||!Number.isFinite(deadline)||
-     !n(x.originalsCleared)||x.originalsCleared<1||x.originalsCleared>32||!n(x.populationCleared)||!n(x.tombstones)||
+     !Number.isFinite(at)||at<previous||at>time(a.observedAtUtc)||
+     !n(x.originalsCleared)||x.originalsCleared>32||!n(x.populationCleared)||!n(x.tombstones)||
      x.tombstones!==x.originalsCleared+x.populationCleared||!n(x.remainingEligibleAtCutoff)||!n(x.remainingHardDueAtCutoff)||
      x.remainingHardDueAtCutoff>x.remainingEligibleAtCutoff||
      remaining>x.originalsCleared+x.remainingEligibleAtCutoff||
      x.commitAck!==true||x.independentReadback!==true||typeof x.deadlineEvidenceHold!=="boolean"||
-     ((x.remainingHardDueAtCutoff>0||at>=deadline)&&x.deadlineEvidenceHold!==true))
+     (x.remainingHardDueAtCutoff>0&&x.deadlineEvidenceHold!==true))
    fail("PRIMARY_BATCH_RECEIPT");
-  seen.add(x.runId);cleared+=x.originalsCleared;remaining=x.remainingEligibleAtCutoff;previous=at;
+  const empty=x.originalsCleared===0;
+  // An acknowledged empty sweep has no tombstones. It can only follow
+  // complete positive accounting, never substitute for a missing deletion.
+  if(empty){
+   if(cleared===0||cleared<b.eligibleOriginals||remaining!==0||priorEmpty||at<=previous||
+      x.populationCleared!==0||x.tombstones!==0||x.remainingEligibleAtCutoff!==0||
+      x.remainingHardDueAtCutoff!==0||x.earliestClearedHardDeadlineUtc!==null||
+      (x===r.receipts.at(-1)&&x.deadlineEvidenceHold))fail("PRIMARY_EMPTY_BATCH_UNACCOUNTED");
+  }else if(!Number.isFinite(deadline)||(at>=deadline&&x.deadlineEvidenceHold!==true)||priorEmpty&&at<=previous)
+   fail("PRIMARY_BATCH_RECEIPT");
+  seen.add(x.runId);cleared+=x.originalsCleared;remaining=x.remainingEligibleAtCutoff;previous=at;priorEmpty=empty;
   late=late||x.deadlineEvidenceHold;
  }
  const last=r.receipts.at(-1);
