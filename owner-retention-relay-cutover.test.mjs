@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
+import {classifyRelayActiveHistory,runOwnerRetentionRelayCutover,RELAY_OLD_MAIN,RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE,RELAY_CUTOVER_TEST_STEP} from "./owner-retention-relay-cutover.mjs";
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr",PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const TARGET="a".repeat(40),HEAD="c".repeat(40),MERGED="d".repeat(40),TREE="e".repeat(40);
 const scope={mode:RELAY_CUTOVER_APPLY,targetMainSha:TARGET,headSha:HEAD,prNumber:32,ciRunId:8000};
-function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDelayMs=0,finalMergeReadDelayMs=0,variableCount=0,mutateVariablePage,releaseScope=scope}={}){
+function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDelayMs=0,finalMergeReadDelayMs=0,variableCount=0,mutateVariablePage,mutateActivePage,releaseScope=scope}={}){
  const base=releaseScope.relayBaseSha??RELAY_OLD_MAIN,targetPr=releaseScope.targetPrNumber??985;
  let clock=Date.parse("2026-11-28T20:00:00Z"),ready=fault!=="draft",quietReads=0,sleeps=0,mergeReads=0;
  if(fault==="nonfiniteClock")clock=NaN;
- const writes=[],calls=[],variablePages=[],state={merged,main:merged?MERGED:base};
+ const writes=[],calls=[],variablePages=[],historyDiagnostics=[],state={merged,main:merged?MERGED:base};
  const t={P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED:"false",P6_PRIVATE_POST_PARENT_ENABLED:"false",P6_NONPAID_SOURCE_SCHEDULE_ENABLED:"false",
   P6_PHASE5B_RUNTIME_EXECUTABLE_SHA:TARGET,P5_PRIMARY_FIDS_EXPIRY_APPROVED_MAIN_SHA:TARGET,P7_EXPIRY_APPROVED_MAIN_SHA:TARGET,
   P5_PRIMARY_FIDS_EXPIRY_ENABLED:"true",P5_PRIMARY_FIDS_BACKSTOP_ENABLED:"true",P6_FULL_RETENTION_BACKSTOP_ENABLED:"true",P7_EXPIRY_ENABLED:"true",
@@ -103,12 +103,14 @@ function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDe
   if(path.includes("?branch=main&status=")){
    quietReads++;const status=new URL("https://api.github.com/"+path).searchParams.get("status");
    const active=fault==="active"||fault==="activeOnce"&&quietReads===1;
-   return {total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status}]:[]};
+   const response={total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status}]:[]};
+   mutateActivePage?.(response,{path,status,quietReads});
+   return response;
   }
   throw Error("Unknown mock command");
  };
- const deps={gh,now:()=>clock,sleep:async ms=>{sleeps++;clock+=ms;}};
- return {run:(mode=releaseScope.mode)=>runOwnerRetentionRelayCutover({...releaseScope,mode},deps),writes,calls,variablePages,tables,state,sleeps:()=>sleeps};
+ const deps={gh,now:()=>clock,sleep:async ms=>{sleeps++;clock+=ms;},onHistoryDiagnostic:d=>historyDiagnostics.push(d)};
+ return {run:(mode=releaseScope.mode)=>runOwnerRetentionRelayCutover({...releaseScope,mode},deps),writes,calls,variablePages,historyDiagnostics,tables,state,sleeps:()=>sleeps};
 }
 test("owner merges exact tested relay then updates only existing executable pins",async()=>{
  const f=fixture(),r=await f.run();assert.equal(r.relayMainSha,MERGED);assert.equal(r.variableUpdates,3);assert.equal(r.paidRouteChanges,0);
@@ -300,4 +302,50 @@ test("active target exact merged recovery only converges outstanding relay pins"
 test("active target mode requires explicit exact successor scope and cannot replace paused mode",async()=>{
  const f=fixture("",{releaseScope:{...scope,mode:RELAY_CUTOVER_APPLY_ACTIVE}});await assert.rejects(f.run(),/SCOPE/);assert.equal(f.writes.length,0);
  const g=activeTargetFixture();await assert.rejects(g.run(RELAY_CUTOVER_APPLY),/TARGET_ROUTE_STATE/);assert.equal(g.writes.length,0);
+});
+
+
+test("F034/F041/F062 C009/S009 W074/H074: classify active history without inventing quiet or leaking API rows",()=>{
+ const row={id:1,head_branch:"main",status:"queued",private:"never print"};
+ const cases=[
+  [{total_count:0,workflow_runs:[]},"EMPTY"],
+  [{total_count:1,workflow_runs:[row]},"ACTIVE"],
+  [{total_count:1,workflow_runs:[]},"COUNT_CHANGED_OR_TRUNCATED"],
+  [{total_count:101,workflow_runs:[row]},"COUNT_CHANGED_OR_TRUNCATED"],
+  [{total_count:0,workflow_runs:[row]},"COUNT_CHANGED_OR_TRUNCATED"],
+  [{total_count:1,workflow_runs:[{...row,status:"completed"}]},"STATUS_TRANSITION_OR_FILTER_DRIFT"],
+  [{total_count:1,workflow_runs:[{...row,status:"in_progress"}]},"STATUS_TRANSITION_OR_FILTER_DRIFT"],
+  [{total_count:2,workflow_runs:[row,row]},"DUPLICATE_RUN"],
+  [{total_count:1,workflow_runs:[{...row,head_branch:"other"}]},"INVALID_RUN_IDENTITY"],
+  [{total_count:1,workflow_runs:[{...row,status:"unknown"}]},"INVALID_RUN_IDENTITY"],
+  [{total_count:1,workflow_runs:[{...row,id:0}]},"INVALID_RUN_IDENTITY"],
+  [{total_count:-1,workflow_runs:[]},"INVALID_SHAPE"],
+  [{total_count:0},"INVALID_SHAPE"]
+ ];
+ for(const [input,expected] of cases)assert.equal(classifyRelayActiveHistory(input,"queued"),expected);
+});
+for(const transient of ["count","status"]){
+ test("read-only complete census renews after transient "+transient+" drift, then exact relay-only adoption",async()=>{
+  const f=activeTargetFixture("",{mutateActivePage:(r,{quietReads,status})=>{
+   if(quietReads!==1)return;
+   r.total_count=1;
+   if(transient==="status")r.workflow_runs=[{id:7000,head_branch:"main",status:"completed"}];
+  }});
+  assert.equal((await f.run()).paidRouteChanges,0);
+  assert.equal(f.sleeps(),1);
+  assert.deepEqual(f.historyDiagnostics,[{lane:"RELAY",requestedState:"queued",category:transient==="count"?"COUNT_CHANGED_OR_TRUNCATED":"STATUS_TRANSITION_OR_FILTER_DRIFT"}]);
+ });
+}
+test("persistent uncertain active history never merges, repins or cancels",async()=>{
+ const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
+  if(path.includes("phase6-nonpaid-source-day-prepare-publish.yml")&&status==="requested")r.total_count=1;
+ }});
+ await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);
+ assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
+ assert.ok(f.historyDiagnostics.every(d=>d.lane==="PREPARATION"&&d.requestedState==="requested"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
+});
+test("malformed active identity aborts immediately and does not expose a row",async()=>{
+ const f=activeTargetFixture("",{mutateActivePage:(r,{quietReads})=>{if(quietReads===1){r.total_count=1;r.workflow_runs=[{id:7000,head_branch:"foreign",status:"queued",secret:"private-value"}]}}});
+ await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);assert.equal(f.sleeps(),0);
+ assert.deepEqual(f.historyDiagnostics,[{lane:"RELAY",requestedState:"queued",category:"INVALID_RUN_IDENTITY"}]);
 });

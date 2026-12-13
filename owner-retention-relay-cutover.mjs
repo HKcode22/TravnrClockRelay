@@ -24,7 +24,21 @@ const SHA=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
 const ID=x=>Number.isSafeInteger(x)&&x>0;
 const fail=reason=>{throw Error("HOLD_RETENTION_RELAY_CUTOVER_"+reason);};
 
-export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+// A status-filtered Actions result can change while the census is read.
+// Positive or uncertain observations can never certify a quiet cutover.
+// Report fixed lane/category only; no raw response or authorization data.
+export function classifyRelayActiveHistory(r,state){
+ if(!ACTIVE.includes(state)||!Number.isSafeInteger(r?.total_count)||r.total_count<0||
+    !Array.isArray(r.workflow_runs)||r.workflow_runs.length>100)return "INVALID_SHAPE";
+ if(r.workflow_runs.some(x=>!ID(x?.id)||x.head_branch!=="main"||
+    ![...ACTIVE,"completed"].includes(x.status)))return "INVALID_RUN_IDENTITY";
+ if(new Set(r.workflow_runs.map(x=>x.id)).size!==r.workflow_runs.length)return "DUPLICATE_RUN";
+ if(r.total_count!==r.workflow_runs.length)return "COUNT_CHANGED_OR_TRUNCATED";
+ if(r.workflow_runs.some(x=>x.status!==state))return "STATUS_TRANSITION_OR_FILTER_DRIFT";
+ return r.total_count>0?"ACTIVE":"EMPTY";
+}
+
+export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),onHistoryDiagnostic=()=>{}}){
  const {mode,targetMainSha,headSha,prNumber,ciRunId,relayBaseSha=RELAY_OLD_MAIN,targetPrNumber=985}=scope??{};
  // Historical callers retain the exact historical defaults. Any successor
  // supplies both reviewed authorities; a mixed default/explicit scope is
@@ -95,18 +109,25 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
    "repos/"+T+"/actions/workflows/phase5-one-signed-future-post-v0083-main-manual.yml/runs"];
   if(activeTarget)endpoints.push("repos/"+T+"/actions/workflows/phase5-source-upcoming-queue-main-scheduled-readonly.yml/runs",
    "repos/"+T+"/actions/workflows/phase6-nonpaid-source-day-prepare-publish.yml/runs");
+  const lanes=["RELAY","SOURCE_CHILD","POST_CHILD","SOURCE_PARENT","PREPARATION"];
   const until=now()+180000;
   for(let attempt=0;attempt<37;attempt++){
-   let active=0;
-   for(const endpoint of endpoints)for(const state of ACTIVE){
-    const r=await api(endpoint+"?branch=main&status="+state+"&per_page=100");
-    if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||r.total_count>100||!Array.isArray(r.workflow_runs)||
-       r.workflow_runs.length!==r.total_count||new Set(r.workflow_runs.map(x=>x?.id)).size!==r.workflow_runs.length||
-       r.workflow_runs.some(x=>!ID(x?.id)||x.status!==state||x.head_branch!=="main"))fail("ACTIVE_HISTORY_UNVERIFIED");
-    active+=r.total_count;
+   let active=false,uncertain=false;
+   for(let i=0;i<endpoints.length;i++)for(const state of ACTIVE){
+    const r=await api(endpoints[i]+"?branch=main&status="+state+"&per_page=100");
+    const category=classifyRelayActiveHistory(r,state);
+    if(category==="ACTIVE")active=true;
+    if(category==="EMPTY"||category==="ACTIVE")continue;
+    // Count/status drift can be transient while a run changes state.
+    // Renew the entire read-only census, never infer absence from drift.
+    try{onHistoryDiagnostic({lane:lanes[i],requestedState:state,category});}catch{}
+    if(category==="COUNT_CHANGED_OR_TRUNCATED"||category==="STATUS_TRANSITION_OR_FILTER_DRIFT"){
+     uncertain=true;continue;
+    }
+    fail("ACTIVE_HISTORY_UNVERIFIED");
    }
-   if(active===0)return;
-   if(attempt===36||now()+5000>until)fail("ACTIVE_WORK_NO_CANCEL");
+   if(!active&&!uncertain)return;
+   if(attempt===36||now()+5000>until)fail(uncertain?"ACTIVE_HISTORY_UNVERIFIED":"ACTIVE_WORK_NO_CANCEL");
    await sleep(5000);
   }
  };
@@ -205,6 +226,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(extra.length||!/^\d+$/.test(prText??"")||!/^\d+$/.test(ciText??"")||
     (baseText!==undefined||targetPrText!==undefined)&&(!SHA(baseText)||!/^\d+$/.test(targetPrText??"")))fail("ARGUMENTS");
   console.log(JSON.stringify(await runOwnerRetentionRelayCutover({mode,targetMainSha,headSha,prNumber:Number(prText),ciRunId:Number(ciText),
-   ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh})));
+   ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh,onHistoryDiagnostic:d=>console.error("P6_RELAY_CUTOVER_DIAG "+JSON.stringify(d))})));
  }catch(e){console.error(/^HOLD_RETENTION_RELAY_CUTOVER_[A-Z0-9_]+$/.test(e?.message??"")?e.message:"HOLD_RETENTION_RELAY_CUTOVER_REDACTED_NO_RETRY");process.exitCode=2;}
 }
