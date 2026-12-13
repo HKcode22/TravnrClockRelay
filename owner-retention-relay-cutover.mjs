@@ -20,12 +20,10 @@ const CI_PATH=".github/workflows/external-clock.yml";
 const VARIABLE_PAGE_SIZE=30,VARIABLE_LIMIT=1000;
 export const RELAY_CUTOVER_TEST_STEP="Run node --test relay.test.mjs retention-recovery.test.mjs owner-retention-relay-cutover.test.mjs isolated/independent-wake.test.mjs";
 const ACTIVE=["queued","in_progress","waiting","requested","pending"];
-const TARGET_LANES=new Map([
+const PAUSED_TARGET_LANES=[
  [".github/workflows/phase5-one-signed-day-source-child-dispatch.yml","SOURCE_CHILD"],
- [".github/workflows/phase5-one-signed-future-post-v0083-main-manual.yml","POST_CHILD"],
- [".github/workflows/phase5-source-upcoming-queue-main-scheduled-readonly.yml","SOURCE_PARENT"],
- [".github/workflows/phase6-nonpaid-source-day-prepare-publish.yml","PREPARATION"]
-]);
+ [".github/workflows/phase5-one-signed-future-post-v0083-main-manual.yml","POST_CHILD"]
+];
 const SHA=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
 const ID=x=>Number.isSafeInteger(x)&&x>0;
 const fail=reason=>{throw Error("HOLD_RETENTION_RELAY_CUTOVER_"+reason);};
@@ -107,16 +105,14 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   return relay.filter(row=>row.values.has(PIN));
  };
  const quiet=async()=>{
-  // Same four target lanes, but read their repository-wide filtered
-  // history once per state for active-target handover. This removes 15
-  // sequential HTTP reads per census without dropping a monitored lane.
-  // Paused historical mode retains the original two exact workflow queries.
-  // All returned rows, including unrelated workflows, must have validated
-  // branch/status/identity and a complete count before filtering by path.
-  // This is an observation, not a lock or cancellation authorization.
+  // Active-target mode changes ONLY this relay's executable pins, never
+  // the target main, target route controls, target pins or target workflow
+  // state. Existing admitted target work therefore need not drain. The
+  // relay itself must still be quiet; target identity and configuration
+  // are independently renewed before merge, before pin writes and after.
+  // Historical paused mode retains its original exact target child census.
   const endpoints=[{path:"repos/"+R+"/actions/runs",lane:"RELAY"}];
-  if(activeTarget)endpoints.push({path:"repos/"+T+"/actions/runs",lane:"TARGET_HISTORY"});
-  else for(const [path,lane] of [...TARGET_LANES].slice(0,2))
+  if(!activeTarget)for(const [path,lane] of PAUSED_TARGET_LANES)
    endpoints.push({path:"repos/"+T+"/actions/workflows/"+path.split("/").at(-1)+"/runs",lane});
   const emit=(lane,requestedState,category,count)=>{try{onHistoryDiagnostic({lane,requestedState,category,...(count===undefined?{}:{count})});}catch{}};
   const until=now()+180000;
@@ -126,21 +122,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
     const r=await api(path+"?branch=main&status="+state+"&per_page=100");
     const category=classifyRelayActiveHistory(r,state);
     if(category==="EMPTY")continue;
-    if(category==="ACTIVE"){
-     if(lane==="TARGET_HISTORY"){
-      // An absent or unfamiliar path shape is not an unrelated-work proof.
-      if(r.workflow_runs.some(x=>typeof x.path!=="string"||!/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(x.path))){
-       emit(lane,state,"INVALID_WORKFLOW_PATH");fail("ACTIVE_HISTORY_UNVERIFIED");
-      }
-      const counts=new Map();
-      for(const row of r.workflow_runs){
-       const targetLane=TARGET_LANES.get(row.path);
-       if(targetLane)counts.set(targetLane,(counts.get(targetLane)??0)+1);
-      }
-      for(const [targetLane,count] of counts){active=true;emit(targetLane,state,"ACTIVE",count);}
-     }else{active=true;emit(lane,state,"ACTIVE",r.total_count);}
-     continue;
-    }
+    if(category==="ACTIVE"){active=true;emit(lane,state,"ACTIVE",r.total_count);continue;}
     emit(lane,state,category);
     if(category==="COUNT_CHANGED_OR_TRUNCATED"||category==="STATUS_TRANSITION_OR_FILTER_DRIFT"){
      uncertain=true;continue;

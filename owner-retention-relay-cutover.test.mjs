@@ -278,8 +278,8 @@ test("active target relay-only successor preserves exact enabled target controls
  assert.equal(r.status,"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_TARGET_ROUTES_UNCHANGED_ACTIVE");
  assert.equal(r.paidRouteChanges,0);assert.equal(r.workflowDispatches,0);assert.equal(r.cancelledRuns,0);
  const census=f.calls.filter(x=>x[3]?.includes("?branch=main&status="));
- assert.equal(census.length,30); // three complete 10-GET censuses
- assert.ok(census.every(x=>x[3].startsWith("repos/"+R+"/actions/runs?")||x[3].startsWith("repos/"+T+"/actions/runs?")));
+ assert.equal(census.length,15); // three complete relay-only 5-GET censuses
+ assert.ok(census.every(x=>x[3].startsWith("repos/"+R+"/actions/runs?")));
  assert.ok(f.calls.filter(x=>x[0]==="api"&&x[3].startsWith("repos/"+T+"/")).every(x=>x[2]==="GET"));
  for(const path of ["repos/"+T+"/actions/variables","repos/"+T+"/environments/phase6-protected-runtime/variables"])
   for(const key of TARGET_ROUTE_KEYS)assert.equal(f.tables.get(path)[key],"true");
@@ -339,11 +339,11 @@ for(const transient of ["count","status"]){
 }
 test("persistent uncertain active history never merges, repins or cancels",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="requested")r.total_count=1;
+  if(path.startsWith("repos/"+R+"/actions/runs?")&&status==="requested")r.total_count=1;
  }});
  await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);
  assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
- assert.ok(f.historyDiagnostics.every(d=>d.lane==="TARGET_HISTORY"&&d.requestedState==="requested"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
+ assert.ok(f.historyDiagnostics.every(d=>d.lane==="RELAY"&&d.requestedState==="requested"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
 });
 test("malformed active identity aborts immediately and does not expose a row",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{quietReads})=>{if(quietReads===1){r.total_count=1;r.workflow_runs=[{id:7000,head_branch:"foreign",status:"queued",secret:"private-value"}]}}});
@@ -352,53 +352,37 @@ test("malformed active identity aborts immediately and does not expose a row",as
 });
 
 
-// Existing F034/F041/F062 C009/S009 W074/H074; consolidate read-only
-// observations, not the authorization of any target lane.
-const trackedPaths=[
- ["phase5-one-signed-day-source-child-dispatch.yml","SOURCE_CHILD"],
- ["phase5-one-signed-future-post-v0083-main-manual.yml","POST_CHILD"],
- ["phase5-source-upcoming-queue-main-scheduled-readonly.yml","SOURCE_PARENT"],
- ["phase6-nonpaid-source-day-prepare-publish.yml","PREPARATION"]
-];
-for(const [filename,lane] of trackedPaths)
- test("consolidated history still blocks active "+lane+" and reports its count",async()=>{
-  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-   if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="in_progress"){
-    r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:".github/workflows/"+filename}];
-   }
-  }});
-  await assert.rejects(f.run(),/ACTIVE_WORK_NO_CANCEL$/);
-  assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
-  assert.equal(f.historyDiagnostics.length,37);
-  assert.ok(f.historyDiagnostics.every(d=>d.lane===lane&&d.requestedState==="in_progress"&&d.category==="ACTIVE"&&d.count===1));
- });
-test("unrelated verified workflow is not a new cutover dependency; all four original lanes remain monitored",async()=>{
+// Active target mode cannot change or cancel target work. Its execution
+// history is intentionally not a dependency on relay-only publication.
+test("F034/F041 C009/S009: active SOURCE/POST/preparation target work does not block relay-only cutover",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
-   r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:".github/workflows/unrelated-readonly.yml"}];
-  }
+  if(path.startsWith("repos/"+T+"/"))throw Error("TARGET_EXECUTION_HISTORY_MUST_NOT_BE_READ");
  }});
- assert.equal((await f.run()).paidRouteChanges,0);assert.equal(f.sleeps(),0);
- assert.equal(f.historyDiagnostics.length,0);
+ const result=await f.run();
+ assert.equal(result.paidRouteChanges,0);assert.equal(result.cancelledRuns,0);assert.equal(result.workflowDispatches,0);
+ assert.equal(f.sleeps(),0);
+ assert.ok(f.calls.filter(x=>x[2]==="PATCH").every(x=>x[3].startsWith("repos/"+R+"/")&&x[3].endsWith("/"+PIN)));
+ assert.ok(!f.calls.some(x=>x[3]?.startsWith("repos/"+T+"/actions/runs?")));
 });
-for(const badPath of [undefined,"phase5-source-upcoming-queue-main-scheduled-readonly.yml","../unknown.yml",".github/workflows/unknown.txt"])
- test("unverifiable workflow path is not classified unrelated",async()=>{
-  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-   if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
-    r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:badPath}];
-   }
-  }});
-  await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);
-  assert.deepEqual(f.historyDiagnostics,[{lane:"TARGET_HISTORY",requestedState:"queued",category:"INVALID_WORKFLOW_PATH"}]);
- });
-test("target-wide count truncation cannot be ignored even if visible rows are unrelated",async()=>{
+test("active relay forwarding remains a hard cutover hold",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
-   r.total_count=101;r.workflow_runs=Array.from({length:100},(_,i)=>({id:7100+i,head_branch:"main",status,path:".github/workflows/unrelated.yml"}));
+  if(path.startsWith("repos/"+R+"/actions/runs?")&&status==="in_progress"){
+   r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:".github/workflows/external-clock.yml"}];
   }
  }});
- await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);
- assert.ok(f.historyDiagnostics.every(d=>d.lane==="TARGET_HISTORY"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
+ await assert.rejects(f.run(),/ACTIVE_WORK_NO_CANCEL$/);
+ assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
+});
+test("active target pin drift still blocks before any relay write",async()=>{
+ const f=activeTargetFixture("targetPin");
+ await assert.rejects(f.run(),/TARGET_PAUSE_OR_PIN/);assert.equal(f.writes.length,0);
+});
+test("every protected relay forward lane requires the exact executable pin",()=>{
+ const y=readFileSync(new URL("./.github/workflows/external-clock.yml",import.meta.url),"utf8");
+ const target=y.slice(y.indexOf("  target-forward:"),y.indexOf("  independent-wake:"));
+ const wake=y.slice(y.indexOf("  independent-wake:"));
+ assert.match(target,/vars\.P6_RELAY_APPROVED_EXECUTABLE_SHA == github\.sha/);
+ assert.match(wake,/vars\.P6_RELAY_APPROVED_EXECUTABLE_SHA == github\.sha/);
 });
 test("historical paused mode still uses original scoped workflow reads",async()=>{
  const f=fixture();await f.run();
