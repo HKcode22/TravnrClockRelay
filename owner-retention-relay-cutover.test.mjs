@@ -103,7 +103,7 @@ function fixture(fault="",{merged=false,overrides=true,getDelayMs=0,firstPatchDe
   if(path.includes("?branch=main&status=")){
    quietReads++;const status=new URL("https://api.github.com/"+path).searchParams.get("status");
    const active=fault==="active"||fault==="activeOnce"&&quietReads===1;
-   const response={total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status}]:[]};
+   const response={total_count:active||fault==="activePage"?1:0,workflow_runs:active?[{id:7000,head_branch:"main",status,path:".github/workflows/phase5-one-signed-day-source-child-dispatch.yml"}]:[]};
    mutateActivePage?.(response,{path,status,quietReads});
    return response;
   }
@@ -277,8 +277,9 @@ test("active target relay-only successor preserves exact enabled target controls
  const f=activeTargetFixture(),r=await f.run();
  assert.equal(r.status,"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_TARGET_ROUTES_UNCHANGED_ACTIVE");
  assert.equal(r.paidRouteChanges,0);assert.equal(r.workflowDispatches,0);assert.equal(r.cancelledRuns,0);
- assert.ok(f.calls.some(x=>x[3]?.includes("phase5-source-upcoming-queue-main-scheduled-readonly.yml/runs?")));
- assert.ok(f.calls.some(x=>x[3]?.includes("phase6-nonpaid-source-day-prepare-publish.yml/runs?")));
+ const census=f.calls.filter(x=>x[3]?.includes("?branch=main&status="));
+ assert.equal(census.length,30); // three complete 10-GET censuses
+ assert.ok(census.every(x=>x[3].startsWith("repos/"+R+"/actions/runs?")||x[3].startsWith("repos/"+T+"/actions/runs?")));
  assert.ok(f.calls.filter(x=>x[0]==="api"&&x[3].startsWith("repos/"+T+"/")).every(x=>x[2]==="GET"));
  for(const path of ["repos/"+T+"/actions/variables","repos/"+T+"/environments/phase6-protected-runtime/variables"])
   for(const key of TARGET_ROUTE_KEYS)assert.equal(f.tables.get(path)[key],"true");
@@ -338,14 +339,71 @@ for(const transient of ["count","status"]){
 }
 test("persistent uncertain active history never merges, repins or cancels",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
-  if(path.includes("phase6-nonpaid-source-day-prepare-publish.yml")&&status==="requested")r.total_count=1;
+  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="requested")r.total_count=1;
  }});
  await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);
  assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
- assert.ok(f.historyDiagnostics.every(d=>d.lane==="PREPARATION"&&d.requestedState==="requested"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
+ assert.ok(f.historyDiagnostics.every(d=>d.lane==="TARGET_HISTORY"&&d.requestedState==="requested"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
 });
 test("malformed active identity aborts immediately and does not expose a row",async()=>{
  const f=activeTargetFixture("",{mutateActivePage:(r,{quietReads})=>{if(quietReads===1){r.total_count=1;r.workflow_runs=[{id:7000,head_branch:"foreign",status:"queued",secret:"private-value"}]}}});
  await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);assert.equal(f.sleeps(),0);
  assert.deepEqual(f.historyDiagnostics,[{lane:"RELAY",requestedState:"queued",category:"INVALID_RUN_IDENTITY"}]);
+});
+
+
+// Existing F034/F041/F062 C009/S009 W074/H074; consolidate read-only
+// observations, not the authorization of any target lane.
+const trackedPaths=[
+ ["phase5-one-signed-day-source-child-dispatch.yml","SOURCE_CHILD"],
+ ["phase5-one-signed-future-post-v0083-main-manual.yml","POST_CHILD"],
+ ["phase5-source-upcoming-queue-main-scheduled-readonly.yml","SOURCE_PARENT"],
+ ["phase6-nonpaid-source-day-prepare-publish.yml","PREPARATION"]
+];
+for(const [filename,lane] of trackedPaths)
+ test("consolidated history still blocks active "+lane+" and reports its count",async()=>{
+  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
+   if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="in_progress"){
+    r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:".github/workflows/"+filename}];
+   }
+  }});
+  await assert.rejects(f.run(),/ACTIVE_WORK_NO_CANCEL$/);
+  assert.equal(f.writes.length,0);assert.equal(f.sleeps(),36);
+  assert.equal(f.historyDiagnostics.length,37);
+  assert.ok(f.historyDiagnostics.every(d=>d.lane===lane&&d.requestedState==="in_progress"&&d.category==="ACTIVE"&&d.count===1));
+ });
+test("unrelated verified workflow is not a new cutover dependency; all four original lanes remain monitored",async()=>{
+ const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
+  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
+   r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:".github/workflows/unrelated-readonly.yml"}];
+  }
+ }});
+ assert.equal((await f.run()).paidRouteChanges,0);assert.equal(f.sleeps(),0);
+ assert.equal(f.historyDiagnostics.length,0);
+});
+for(const badPath of [undefined,"phase5-source-upcoming-queue-main-scheduled-readonly.yml","../unknown.yml",".github/workflows/unknown.txt"])
+ test("unverifiable workflow path is not classified unrelated",async()=>{
+  const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
+   if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
+    r.total_count=1;r.workflow_runs=[{id:7001,head_branch:"main",status,path:badPath}];
+   }
+  }});
+  await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);
+  assert.deepEqual(f.historyDiagnostics,[{lane:"TARGET_HISTORY",requestedState:"queued",category:"INVALID_WORKFLOW_PATH"}]);
+ });
+test("target-wide count truncation cannot be ignored even if visible rows are unrelated",async()=>{
+ const f=activeTargetFixture("",{mutateActivePage:(r,{path,status})=>{
+  if(path.startsWith("repos/"+T+"/actions/runs?")&&status==="queued"){
+   r.total_count=101;r.workflow_runs=Array.from({length:100},(_,i)=>({id:7100+i,head_branch:"main",status,path:".github/workflows/unrelated.yml"}));
+  }
+ }});
+ await assert.rejects(f.run(),/ACTIVE_HISTORY_UNVERIFIED$/);assert.equal(f.writes.length,0);
+ assert.ok(f.historyDiagnostics.every(d=>d.lane==="TARGET_HISTORY"&&d.category==="COUNT_CHANGED_OR_TRUNCATED"));
+});
+test("historical paused mode still uses original scoped workflow reads",async()=>{
+ const f=fixture();await f.run();
+ const census=f.calls.filter(x=>x[3]?.includes("?branch=main&status="));
+ assert.equal(census.length,45);
+ assert.ok(census.some(x=>x[3].includes("/actions/workflows/phase5-one-signed-day-source-child-dispatch.yml/runs?")));
+ assert.ok(census.some(x=>x[3].includes("/actions/workflows/phase5-one-signed-future-post-v0083-main-manual.yml/runs?")));
 });
