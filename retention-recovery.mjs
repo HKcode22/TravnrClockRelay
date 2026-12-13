@@ -199,23 +199,37 @@ function verifyPrivateCleanup(record,expectedSha,primaryObserved,{primaryLate=fa
  if(r.deadlineDueObservedAtInitialRead!==(initialHard>0)||
     typeof r.deadlineDueObservedDuringSweep!=="boolean")fail("DEADLINE_EVIDENCE");
  const batchKeys=["runId","observedAtUtc","packets","indexRevisions","earlierIndexRevisionsRetired","claimsPreserved","remainingDuePackets","remainingExpiredHeads","hardDueAtSweep","commitAck","independentAggregateReceiptVerified"];
- const unique=new Set();let packets=0,indexes=0,early=0,previous=time(b.observedAtUtc),remaining=b.duePackets;
+ const unique=new Set();let packets=0,indexes=0,early=0,positiveBatches=0,previous=time(b.observedAtUtc),remaining=b.duePackets,remainingHeads=b.expiredHeads,previousEmpty=false;
  for(const x of r.receipts){
   const at=time(x?.observedAtUtc);
   if(!exactKeys(x,batchKeys)||!/^P6-PRIVATE-SWEEP-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x.runId??"")||unique.has(x.runId)||
      !Number.isFinite(at)||at<previous||at>time(a.observedAtUtc)||
-     !n(x.packets)||x.packets>128||!n(x.indexRevisions)||x.indexRevisions>1024||x.packets+x.indexRevisions===0||
+     !n(x.packets)||x.packets>128||!n(x.indexRevisions)||x.indexRevisions>1024||
      !n(x.earlierIndexRevisionsRetired)||x.earlierIndexRevisionsRetired>x.indexRevisions||x.claimsPreserved!==b.claims||
      !n(x.remainingDuePackets)||!n(x.remainingExpiredHeads)||x.remainingExpiredHeads>b.claims||!n(x.hardDueAtSweep)||
-     x.commitAck!==true||x.independentAggregateReceiptVerified!==true||
-     remaining>x.packets+x.remainingDuePackets)fail("BATCH_RECEIPT");
+     x.commitAck!==true||remaining>x.packets+x.remainingDuePackets)fail("BATCH_RECEIPT");
+  const empty=x.packets+x.indexRevisions===0;
+  if(empty){
+   // UV019 bounded continuation can observe an acknowledged empty sweep
+   // after another worker clears a fresh due set. It has NO independent
+   // deletion receipt and cannot explain any unaccounted initial work.
+   // Only allow it after positive independently verified batches already
+   // account for the entire original due inventory and remaining counts.
+   if(!hasReadback||positiveBatches===0||previousEmpty||at<=previous||
+      packets<b.duePackets||indexes-early<b.dueIndexes||remaining!==0||remainingHeads!==0||
+      x.remainingDuePackets!==0||x.remainingExpiredHeads!==0||x.hardDueAtSweep!==0||
+      x.independentAggregateReceiptVerified!==false)fail("EMPTY_BATCH_UNACCOUNTED_OR_UNVERIFIED");
+  }else{
+   if(x.independentAggregateReceiptVerified!==true||previousEmpty&&at<=previous)fail("BATCH_RECEIPT");
+   positiveBatches++;
+  }
   unique.add(x.runId);packets+=x.packets;indexes+=x.indexRevisions;early+=x.earlierIndexRevisionsRetired;
-  previous=at;remaining=x.remainingDuePackets;
+  previous=at;remaining=x.remainingDuePackets;remainingHeads=x.remainingExpiredHeads;previousEmpty=empty;
  }
  const hardDuring=r.receipts.some(x=>x.hardDueAtSweep>0),last=r.receipts.at(-1);
  if(r.deadlineDueObservedDuringSweep!==hardDuring||
     (!primaryLate&&!(initialHard>0||hardDuring||r.deadlineDueObservedAtReadback===true))||
-    (r.deadlineDueObservedAtReadback===true&&r.receipts.length<2)||
+    (r.deadlineDueObservedAtReadback===true&&positiveBatches<2)||
     r.receipts[0].hardDueAtSweep<initialHard)fail("DEADLINE_EVIDENCE");
  if(packets<b.duePackets||indexes-early<b.dueIndexes||last.remainingDuePackets!==0||last.remainingExpiredHeads!==0)
   fail("CLEANUP_ACCOUNTING");

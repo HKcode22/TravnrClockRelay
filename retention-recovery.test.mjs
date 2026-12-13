@@ -1105,3 +1105,36 @@ test("F015 current target readback flag does not block verified continuation or 
  one.private.receipts[0].remainingDuePackets=0;
  assert.throws(()=>review(one),/HOLD_FULL_RETENTION_RECOVERY_/);
 });
+
+
+test("F015/F034/F041 W067/H067 I258/T255: modern acknowledged empty sweep after accounted cleanup does not suppress next fresh due-only dispatch",()=>{
+ const f=clone(observed);f.private.deadlineDueObservedAtReadback=true;
+ const empty={...f.private.receipts[1],runId:"P6-PRIVATE-SWEEP-00000000-0000-4000-8000-000000000031",
+  observedAtUtc:"2026-11-28T16:34:57.680Z",packets:0,indexRevisions:0,hardDueAtSweep:0,
+  remainingDuePackets:0,remainingExpiredHeads:0,independentAggregateReceiptVerified:false};
+ const fresh={...f.private.receipts[1],runId:"P6-PRIVATE-SWEEP-00000000-0000-4000-8000-000000000032",
+  observedAtUtc:"2026-11-28T16:34:57.720Z",packets:1,hardDueAtSweep:1};
+ f.private.receipts.push(empty,fresh);
+ const ok=review(f);assert.equal(ok.cleanupReadbackVerified,true);assert.equal(ok.deadlineIncidentPreserved,true);assert.equal(ok.retentionDeadlineGuaranteed,false);
+ const end=clone(f);end.private.receipts.pop();assert.equal(review(end).cleanupReadbackVerified,true);
+ for(const mutate of [
+  x=>delete x.private.deadlineDueObservedAtReadback,
+  x=>x.private.receipts[2].commitAck=false,
+  x=>x.private.receipts[2].independentAggregateReceiptVerified=true,
+  x=>x.private.receipts[2].remainingDuePackets=1,
+  x=>x.private.receipts[2].remainingExpiredHeads=1,
+  x=>x.private.receipts[2].hardDueAtSweep=1,
+  x=>x.private.receipts[2].observedAtUtc=x.private.receipts[1].observedAtUtc,
+  x=>x.private.receipts[3].observedAtUtc=x.private.receipts[2].observedAtUtc,
+  x=>x.private.receipts[1].remainingDuePackets=1,
+  x=>x.private.receipts[1].remainingExpiredHeads=1,
+  x=>x.private.receipts[1].packets=74,
+  x=>x.private.receipts[0].indexRevisions=0,
+  x=>x.private.receipts[2].runId=x.private.receipts[1].runId,
+  x=>x.private.receipts[3]={...x.private.receipts[2],runId:fresh.runId,observedAtUtc:fresh.observedAtUtc},
+  x=>x.private.receipts.splice(1,1),
+  x=>x.private.receipts[2].extra="unreviewed"
+ ]){
+  const bad=clone(f);mutate(bad);assert.throws(()=>review(bad),/HOLD_FULL_RETENTION_RECOVERY_/);
+ }
+});
