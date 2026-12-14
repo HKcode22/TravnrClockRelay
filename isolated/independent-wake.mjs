@@ -11,7 +11,9 @@ const root="https://api.github.com/repos/"+TARGET;
 const sha=x=>/^[a-f0-9]{40}$/.test(x??"");
 const hold=x=>{throw Error("HOLD_INDEPENDENT_WAKE_"+x);};
 export const routes=Object.freeze([
- ["SOURCE_POST","phase5-source-upcoming-queue-main-scheduled-readonly.yml",{confirm:"RUN_CURRENT_SIGNED_SOURCE_POST_CYCLE"}],
+ // Compatible only after the exact target supports this optional input.
+ // The independent wake has no rolling-session custody consumer.
+ ["SOURCE_POST","phase5-source-upcoming-queue-main-scheduled-readonly.yml",{confirm:"RUN_CURRENT_SIGNED_SOURCE_POST_CYCLE",parent_child_custody:"INDEPENDENT_WAKE_NO_ROLLING_CONSUMER"}],
  ["PRE_ENROLLMENT","phase6-private-later-enrollment.yml",{confirm:"ENROLL_DUE_CURRENT_SIGNED_PRE_CYCLE_NO_PROVIDER",run_days:""}],
  ["T24","phase5-cd-github-one-queued-t24-witness-main-manual.yml",{confirm:"RUN_CURRENT_SIGNED_T24_WITH_WITNESS_NO_PROVIDER",frozen_roster:""}],
  ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],

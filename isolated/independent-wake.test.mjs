@@ -150,3 +150,23 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
 });
+
+
+test("independent SOURCE/POST wake requests only the non-rolling artifact disposition; rejected input is never replayed",async()=>{
+ const f=fixture(),posts=[];
+ const fetcher=async(url,init)=>{
+  if(init.method==="POST"){
+   const payload=JSON.parse(init.body);posts.push({url,payload});
+   if(url.endsWith("/"+routes[0].workflow+"/dispatches"))return Response.json({message:"unsupported input"}, {status:422});
+  }
+  return f.fetcher(url,init);
+ };
+ const out=await independentWake(env,{fetcher,now:()=>clock});
+ const source=posts.filter(x=>x.url.endsWith("/"+routes[0].workflow+"/dispatches"));
+ assert.equal(source.length,1);
+ assert.deepEqual(source[0].payload.inputs,{confirm:"RUN_CURRENT_SIGNED_SOURCE_POST_CYCLE",parent_child_custody:"INDEPENDENT_WAKE_NO_ROLLING_CONSUMER"});
+ assert(posts.filter(x=>!x.url.endsWith("/"+routes[0].workflow+"/dispatches")).every(x=>!Object.hasOwn(x.payload.inputs,"parent_child_custody")));
+ assert.deepEqual(out.lanes[0],{lane:"SOURCE_POST",status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:422});
+ assert(out.lanes.slice(1).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert.equal(out.paidAuthorityGranted,false);
+});
