@@ -1561,3 +1561,192 @@ test("F015 W067/H067 T255: actual 52 primary, 96 private packets, 14 due index r
   x=>x.deadlineDueObservedDuringSweep=false
  ])assert.throws(()=>verify(changed(2,mutate)),/HOLD_FULL_RETENTION_RECOVERY_/);
 });
+
+// Exact Dec14 UV020 aggregate receipts and terminal run/job metadata only.
+const uv020FourPacketIncident={
+ "run": {
+  "id": 49240724150,
+  "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+  "path": ".github/workflows/phase5-primary-fids-expiry-no-provider.yml",
+  "head_branch": "main",
+  "run_attempt": 1,
+  "status": "completed",
+  "conclusion": "failure",
+  "event": "workflow_dispatch",
+  "display_title": "P5 FULL RETENTION BACKSTOP CHILD",
+  "created_at": "2026-12-14T08:04:35Z"
+ },
+ "jobs": {
+  "total_count": 2,
+  "jobs": [
+   {
+    "id": 151486355134,
+    "run_id": 49240724150,
+    "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "name": "primary-fids-expiry",
+    "started_at": "2026-12-14T08:04:41Z",
+    "completed_at": "2026-12-14T08:05:11Z",
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:41Z",
+      "completed_at": "2026-12-14T08:04:43Z"
+     },
+     {
+      "number": 2,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:43Z",
+      "completed_at": "2026-12-14T08:04:46Z"
+     },
+     {
+      "number": 3,
+      "name": "Run actions/setup-node@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:46Z",
+      "completed_at": "2026-12-14T08:04:52Z"
+     },
+     {
+      "number": 4,
+      "name": "Run npm ci --include=dev --no-audit --no-fund",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:52Z",
+      "completed_at": "2026-12-14T08:05:03Z"
+     },
+     {
+      "number": 5,
+      "name": "Verify exact main and execute only bounded primary FIDS expiry",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-14T08:05:03Z",
+      "completed_at": "2026-12-14T08:05:09Z"
+     },
+     {
+      "number": 9,
+      "name": "Post Run actions/setup-node@v4",
+      "status": "completed",
+      "conclusion": "skipped",
+      "started_at": "2026-12-14T08:05:09Z",
+      "completed_at": "2026-12-14T08:05:09Z"
+     },
+     {
+      "number": 10,
+      "name": "Post Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:09Z",
+      "completed_at": "2026-12-14T08:05:09Z"
+     },
+     {
+      "number": 11,
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:09Z",
+      "completed_at": "2026-12-14T08:05:09Z"
+     }
+    ]
+   },
+   {
+    "id": 151486355704,
+    "run_id": 49240724150,
+    "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "success",
+    "name": "phase7-expiry",
+    "started_at": "2026-12-14T08:04:41Z",
+    "completed_at": "2026-12-14T08:05:09Z",
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:41Z",
+      "completed_at": "2026-12-14T08:04:42Z"
+     },
+     {
+      "number": 2,
+      "name": "Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:42Z",
+      "completed_at": "2026-12-14T08:04:45Z"
+     },
+     {
+      "number": 3,
+      "name": "Run actions/setup-node@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:45Z",
+      "completed_at": "2026-12-14T08:04:50Z"
+     },
+     {
+      "number": 4,
+      "name": "Run npm ci --include=dev --no-audit --no-fund",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:04:50Z",
+      "completed_at": "2026-12-14T08:05:04Z"
+     },
+     {
+      "number": 5,
+      "name": "Bounded derived research and temporary link due-only expiry",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:04Z",
+      "completed_at": "2026-12-14T08:05:06Z"
+     },
+     {
+      "number": 9,
+      "name": "Post Run actions/setup-node@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:06Z",
+      "completed_at": "2026-12-14T08:05:07Z"
+     },
+     {
+      "number": 10,
+      "name": "Post Run actions/checkout@v4",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:07Z",
+      "completed_at": "2026-12-14T08:05:07Z"
+     },
+     {
+      "number": 11,
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T08:05:07Z",
+      "completed_at": "2026-12-14T08:05:07Z"
+     }
+    ]
+   }
+  ]
+ },
+ "log": "2026-12-14T08:05:08.7971270Z {\"providerCalls\":0,\"objectDeletions\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false,\"distinctDbActorsVerified\":true,\"status\":\"PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED\",\"before\":{\"schema\":\"v39.phase5.primary-fids-expiry-status.v1\",\"observedAtUtc\":\"2026-12-14T08:05:08.441Z\",\"liveOriginals\":146,\"eligibleOriginals\":0,\"hardDueOriginals\":0,\"eligibleNextHour\":0,\"hardDueNextHour\":0,\"unboundLiveOriginals\":0,\"markedExpiredPayloadPresent\":0,\"unlinkedUnexpiredPopulation\":0,\"unexpiredPopulationWithoutLiveOriginal\":0,\"deletionStopUnresolved\":false,\"providerCalls\":0,\"databaseWrites\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false},\"after\":{\"schema\":\"v39.phase5.primary-fids-expiry-status.v1\",\"observedAtUtc\":\"2026-12-14T08:05:08.441Z\",\"liveOriginals\":146,\"eligibleOriginals\":0,\"hardDueOriginals\":0,\"eligibleNextHour\":0,\"hardDueNextHour\":0,\"unboundLiveOriginals\":0,\"markedExpiredPayloadPresent\":0,\"unlinkedUnexpiredPopulation\":0,\"unexpiredPopulationWithoutLiveOriginal\":0,\"deletionStopUnresolved\":false,\"providerCalls\":0,\"databaseWrites\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false},\"receipts\":[],\"deadlineEvidenceHold\":false,\"databaseWritesPossible\":false,\"reviewedMainSha\":\"7c17d960b1188ae5ef48dc0cb3021007d9402016\",\"primaryDeadlineProfile\":\"V0107_VERIFIED_FUTURE_POST_23H_MARGIN\"}\n2026-12-14T08:05:09.4342815Z {\"before\":{\"observedAtUtc\":\"2026-12-14T08:05:08.872979+00:00\",\"duePackets\":4,\"dueIndexes\":0,\"expiredHeads\":0,\"foreignDuePackets\":0,\"foreignDueIndexes\":0,\"claims\":14,\"dueOperationalMetadataPackets\":0,\"deletionStopUnresolved\":false},\"dueOperationalMetadataPackets\":0,\"deadlineDueObservedAtInitialRead\":true,\"providerCalls\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false,\"status\":\"PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED\",\"after\":{\"observedAtUtc\":\"2026-12-14T08:05:09.383479+00:00\",\"duePackets\":0,\"dueIndexes\":0,\"expiredHeads\":0,\"foreignDuePackets\":0,\"foreignDueIndexes\":0,\"claims\":14,\"dueOperationalMetadataPackets\":0,\"deletionStopUnresolved\":false},\"receipts\":[{\"runId\":\"P6-PRIVATE-SWEEP-1dec678a-de6b-404a-8460-8b5f08e3e00f\",\"observedAtUtc\":\"2026-12-14T08:05:09.11024+00:00\",\"packets\":4,\"indexRevisions\":0,\"earlierIndexRevisionsRetired\":0,\"claimsPreserved\":14,\"remainingDuePackets\":0,\"remainingExpiredHeads\":0,\"hardDueAtSweep\":4,\"commitAck\":true,\"independentAggregateReceiptVerified\":true}],\"deadlineDueObservedAtReadback\":false,\"deadlineDueObservedDuringSweep\":true,\"databaseWritesPossible\":true,\"reviewedMainSha\":\"7c17d960b1188ae5ef48dc0cb3021007d9402016\"}\n2026-12-14T08:05:09.4700780Z ##[error]Process completed with exit code 2.",
+ "sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+ "now": "2026-12-14T09:31:00.000Z"
+};
+test("F015 W067/H067: actual UV020 four-packet cleanup preserves the missed deadline",()=>{
+ const f=uv020FourPacketIncident;
+ const verify=log=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,log,f.sha,Date.parse(f.now));
+ const result=verify(f.log);
+ assert.equal(result.priorRunId,49240724150);assert.equal(result.cleanupReadbackVerified,true);
+ assert.equal(result.deadlineIncidentPreserved,true);assert.equal(result.retentionDeadlineGuaranteed,false);
+ for(const mutate of [x=>x.receipts[0].commitAck=false,x=>x.receipts[0].independentAggregateReceiptVerified=false,x=>x.after.duePackets=1,x=>x.deadlineDueObservedAtReadback="false",x=>x.deadlineDueObservedAtInitialRead=false]){
+  const changed=f.log.split("\n").map(line=>{const i=line.indexOf('{"before":');if(i<0)return line;const q=JSON.parse(line.slice(i));mutate(q);return line.slice(0,i)+JSON.stringify(q)}).join("\n");
+  assert.throws(()=>verify(changed),/HOLD_FULL_RETENTION_RECOVERY_/);
+ }
+});
