@@ -1,7 +1,6 @@
 /** Isolated external clock: no provider keys, DB URLs or data. Only fixed existing
  * target workflows and exact owner-reviewed mode. CLOCK_ONLY is the default pilot.
  * Do not treat accepted GitHub run as successful execution or collection. */
-import {selectLatePrivateExpiryPrimaryJob,verifyLatePrivateExpiryRecovery} from "./retention-recovery.mjs";
 export const RELAY="HKcode22/TravnrClockRelay",TARGET="HKcode22/ReplitTranvr";
 export const PILOT="phase5-autonomous-clock-canary-no-provider.yml";
 export const PRIMARY="phase5-primary-fids-expiry-no-provider.yml";
@@ -363,20 +362,41 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
   if(mode==="PILOT"){
    // Exactly one existing nonpaid canary, only if not already running.
    inputs={mode:"OBSERVE"};
+  }else if(fullRetention){
+   // S040/W067: the separately approved full-retention clock is a wake,
+   // not a cross-run deletion coordinator. Its target independently checks
+   // the exact pinned actors, current DB custody/STOP, due-only fences and
+   // committed receipts. Never reissue an old run or claim its cleanup.
+   // Current active-work census above, exact main and one POST remain.
+   const p=await get(TARGET,"/actions/workflows/"+wf+"/runs?branch=main&per_page=20");
+   if(!Number.isSafeInteger(p?.total_count)||p.total_count<0||!Array.isArray(p.workflow_runs)||
+      p.workflow_runs.length!==Math.min(20,p.total_count))HOLD("PRIMARY_HISTORY");
+   const eligible=p.workflow_runs.filter(r=>r?.head_sha===env.TRAVNR_APPROVED_TARGET_MAIN_SHA&&
+     (r.event==="schedule"||r.event==="workflow_dispatch"&&r.display_title===FULL_RETENTION_TITLE))
+     .map(r=>exact(r,wf,TARGET)).sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)||b.id-a.id);
+   if(new Set(eligible.map(r=>r.id)).size!==eligible.length||
+      eligible.some(r=>Date.parse(r.created_at)>now()))HOLD("FULL_RETENTION_CADENCE_IDENTITY");
+   const last=eligible[0];
+   if(last&&last.status!=="completed")return result("DEFER_TARGET_ALREADY_ACTIVE",clock);
+   if(last&&now()-Date.parse(last.created_at)<10*MIN)return result("DEFER_RECENT_FULL_RETENTION_WAKE_NOT_DELETION_PROOF",clock);
+   // A terminal failure, missing old logs, VERIFY-only history or first
+   // invocation on a new approved main must not starve fresh due inventory.
+   // This marker deliberately confers zero evidence about a prior write.
+   emit({status:"FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED",
+    priorRunId:last?.id??null,priorConclusion:last?.conclusion??null,
+    previousCleanupVerified:false,historicalDeadlineIncidentCleared:false,
+    previousMutationReplayAuthorized:false,paidAuthorityGranted:false});
+   inputs={confirm:FULL_RETENTION_CONFIRM,approved_main_sha:env.TRAVNR_APPROVED_TARGET_MAIN_SHA};
   }else if(mode==="PRIMARY_BACKSTOP"){
-   // A successful manual VERIFY shares the same job and step name as APPLY.
-   // Do not count it as proof the scheduled expiry actually ran.
+   // Historical primary-only commissioning remains unchanged. A manual
+   // VERIFY is not APPLY freshness or full-retention approval.
    const p=await get(TARGET,"/actions/workflows/"+wf+"/runs?branch=main&per_page=20");
    if(!Number.isSafeInteger(p?.total_count)||p.total_count<0||!Array.isArray(p.workflow_runs)||
       p.workflow_runs.length!==Math.min(20,p.total_count))HOLD("PRIMARY_HISTORY");
    const eligible=p.workflow_runs.map(r=>exact(r,wf,TARGET)).filter(r=>r.head_sha===env.TRAVNR_APPROVED_TARGET_MAIN_SHA&&
-     (r.event==="schedule"||r.event==="workflow_dispatch"&&r.display_title===(fullRetention?FULL_RETENTION_TITLE:"P5 PRIMARY BACKSTOP CHILD"))&&(!fullRetention||Date.parse(r.created_at)>=since))
+     (r.event==="schedule"||r.event==="workflow_dispatch"&&r.display_title==="P5 PRIMARY BACKSTOP CHILD"))
      .sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)||b.id-a.id);
    if(!eligible.length){
-    // The old primary-only VERIFY bootstrap never proves full retention. The
-    // owner must first execute the exact scoped manual dual-job APPLY or an
-    // actual native dual-job APPLY with its private extension receipt.
-    if(fullRetention)return result("DEFER_NO_CURRENT_MAIN_FULL_RETENTION_APPLY_BASELINE_REVIEW",clock);
     // A fresh, separately selected exact VERIFY receipt is only a bounded
     // first-wake baseline. Never bypass a prior failed/unknown APPLY.
     const v=env.TRAVNR_RELAY_PRIMARY_VERIFY_RUN_ID;
@@ -393,47 +413,16 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
     const proof=verifyPrimaryBootstrapReceipt(vr,vj,log,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,verifyId,now());
     emit({status:"EXTERNAL_FIRST_PRIMARY_WAKE_FROM_EXACT_VERIFY_NOT_APPLY_FRESHNESS",...proof});
    }else{
-   const last=eligible[0];
-   if(last.head_sha!==env.TRAVNR_APPROVED_TARGET_MAIN_SHA||last.status!=="completed"||
-      !(last.conclusion==="success"||fullRetention&&last.conclusion==="failure"))HOLD("PREVIOUS_PRIMARY_REVIEW");
-   const js=complete(await get(TARGET,"/actions/runs/"+last.id+"/jobs?filter=latest&per_page=100"),"jobs");
-   let lastDone;
-   if(last.conclusion==="failure"){
-    // Preserve the failed deadline observation. Only the exact independently
-    // read-back recognized retention cleanup may permit the NEXT existing due-only
-    // sweep. Unknown commits, other failures and paid routes remain held.
-    const body={total_count:js.length,jobs:js};
-    const primary=selectLatePrivateExpiryPrimaryJob(last,body,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,now());
-    reads+=2;if(reads>40||now()-start>120000)HOLD("READ_BOUND");
-    const log=await readPrimaryVerifyLog(fetcher,env.TRAVNR_TARGET_ACTIONS_TOKEN,primary.id);
-    const proof=verifyLatePrivateExpiryRecovery(last,body,log,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,now());
-    lastDone=Date.parse(proof.completedAtUtc);
-    emit({status:proof.privateExpirySkippedAfterPrimaryDeadlineIncident===true?
-     "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED_PRIVATE_NOT_EXECUTED":
-     proof.privateExpiryContinuedAfterPrimaryDeadlineIncident===true?
-     "PRIOR_PRIMARY_RETENTION_DEADLINE_INCIDENT_BOTH_CLEANUPS_VERIFIED":
-     "PRIOR_PRIVATE_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED",...proof});
-   }else{
+    const last=eligible[0];
+    if(last.head_sha!==env.TRAVNR_APPROVED_TARGET_MAIN_SHA||last.status!=="completed"||last.conclusion!=="success")HOLD("PREVIOUS_PRIMARY_REVIEW");
+    const js=complete(await get(TARGET,"/actions/runs/"+last.id+"/jobs?filter=latest&per_page=100"),"jobs");
    const good=js.filter(j=>j.name==="primary-fids-expiry"&&j.run_id===last.id&&j.head_sha===last.head_sha&&j.run_attempt===1&&j.status==="completed"&&j.conclusion==="success"&&
      j.steps?.filter(s=>s.name==="Verify exact main and execute only bounded primary FIDS expiry"&&s.status==="completed"&&s.conclusion==="success").length===1);
    if(good.length!==1||!Number.isFinite(Date.parse(good[0].completed_at))||Date.parse(good[0].completed_at)>now())HOLD("PRIMARY_STEP");
-   lastDone=Date.parse(good[0].completed_at);
-   if(fullRetention){
-    if(js.length!==2||!js.every(j=>id(j.id))||new Set(js.map(j=>j.id)).size!==2)HOLD("FULL_RETENTION_JOB_SET");
-    const research=js.filter(j=>j.name==="phase7-expiry"&&j.run_id===last.id&&j.head_sha===last.head_sha&&j.run_attempt===1&&j.status==="completed"&&j.conclusion==="success"&&
-      j.steps?.filter(s=>s.name==="Bounded derived research and temporary link due-only expiry"&&s.status==="completed"&&s.conclusion==="success").length===1);
-    if(research.length!==1||!Number.isFinite(Date.parse(research[0].completed_at))||Date.parse(research[0].completed_at)>now())HOLD("FULL_RETENTION_RESEARCH_STEP");
-    lastDone=Math.min(lastDone,Date.parse(research[0].completed_at));
-    if(last.event==="schedule"){
-     reads+=2;if(reads>40||now()-start>120000)HOLD("READ_BOUND");
-     const log=await readPrimaryVerifyLog(fetcher,env.TRAVNR_TARGET_ACTIONS_TOKEN,good[0].id);
-     verifyNativeFullRetentionPrivateReceipt(log,last,good[0]);
-    }
+   const lastDone=Date.parse(good[0].completed_at);
+    if(now()-lastDone<20*MIN)return result("DEFER_RECENT_PRIMARY_STEP_NOT_DELETION_PROOF",clock);
    }
-   }
-   if(now()-lastDone<(fullRetention?10:20)*MIN)return result("DEFER_RECENT_PRIMARY_STEP_NOT_DELETION_PROOF",clock);
-   }
-   inputs={confirm:fullRetention?FULL_RETENTION_CONFIRM:"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION",approved_main_sha:env.TRAVNR_APPROVED_TARGET_MAIN_SHA};
+   inputs={confirm:"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION",approved_main_sha:env.TRAVNR_APPROVED_TARGET_MAIN_SHA};
 
   }else if(direct){
    inputs={confirm:verify?DIRECT_VERIFY_CONFIRM:DIRECT_CONFIRM,approved_main_sha:env.TRAVNR_APPROVED_TARGET_MAIN_SHA};

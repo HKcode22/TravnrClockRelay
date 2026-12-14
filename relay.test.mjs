@@ -45,7 +45,7 @@ function f(mode,fault=""){
    assert.equal(init.redirect,"error");assert.equal(init.headers,undefined);
    return new Response("timestamp "+JSON.stringify(fault==="notZero"?{...bootStatus,before:{...bootStatus.before,hardDueOriginals:1}}:bootStatus),{status:200});
   }
-  if(url===root+TARGET+"/actions/runs/201")return wrap(fault==="targetFailed"?{...row(201,wf),conclusion:"failure"}:{...row(201,wf,SHA,"queued"),...(wf===DIRECT?{display_title:env.TRAVNR_RELAY_ROLLING_ROUTE==="DIRECT_VERIFY"?DIRECT_VERIFY_TITLE:DIRECT_TITLE}:{})});
+  if(url===root+TARGET+"/actions/runs/201")return wrap(fault==="targetFailed"?{...row(201,wf),conclusion:"failure"}:{...row(201,wf,SHA,"queued"),...(wf===DIRECT?{display_title:env.TRAVNR_RELAY_ROLLING_ROUTE==="DIRECT_VERIFY"?DIRECT_VERIFY_TITLE:DIRECT_TITLE}:wf===PRIMARY&&env.TRAVNR_RELAY_FULL_RETENTION_APPROVED==="1"?{display_title:FULL_RETENTION_TITLE}:{})});
   if(wf===DIRECT&&url.includes("/actions/workflows/"+ROLLING+"/runs?"))
    return wrap({total_count:fault==="directOldActive"&&url.includes("status=queued")?1:0,workflow_runs:fault==="directOldActive"&&url.includes("status=queued")?[row(301,ROLLING,SHA,"queued")]:[]});
   if(wf===DIRECT&&url.includes("/actions/workflows/"+DIRECT+"/runs?")&&url.includes("&created=")){
@@ -306,7 +306,7 @@ test("separate full retention scope defaults OFF; no legacy single-lane broadeni
  assert.match((await runPulse(x.env,x.opts)).status,/PREFLIGHT_DEFERRED/);
  assert.equal(x.posts(),0);
 });
-test("full retention cannot treat prior primary-only success as full cleanup",async()=>{
+test("full retention wakes from existing approved scope without treating prior primary-only success as cleanup",async()=>{
  const x=multi("PRIMARY_BACKSTOP");x.env.TRAVNR_RELAY_FULL_RETENTION_APPROVED="1";
  const get=x.opts.fetcher;
  x.opts.fetcher=async(url,init)=>{const z=await get(url,init);
@@ -314,7 +314,7 @@ test("full retention cannot treat prior primary-only success as full cleanup",as
    const raw=await z.json();return {ok:true,status:200,json:async()=>({...raw,workflow_runs:raw.workflow_runs.map(r=>({...r,event:"workflow_dispatch",display_title:"P5 PRIMARY BACKSTOP CHILD"}))})};
   }return z;
  };
- const q=await runPulse(x.env,x.opts);assert.match(q.status,/NO_CURRENT_MAIN_FULL_RETENTION_APPLY_BASELINE/);assert.equal(x.posts(),0);
+ const q=await runPulse(x.env,x.opts);assert.equal(q.targetRunId,201);assert.equal(x.posts(),1);assert(x.events.some(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED"&&e.priorRunId===null&&e.previousCleanupVerified===false));
 });
 
 test("full retention accepts a stale successful explicit full-scope dual-job baseline and makes exactly one scoped wake",async()=>{
@@ -332,19 +332,20 @@ test("full retention accepts a stale successful explicit full-scope dual-job bas
  const q=await runPulse(x.env,x.opts);
  assert.equal(q.targetRunId,201);assert.equal(x.body().inputs.confirm,FULL_RETENTION_CONFIRM);assert.equal(x.posts(),1);
 });
-test("full retention refuses a scheduled baseline without successful research sibling",async()=>{
+test("recent full-retention schedule metadata defers regardless of job or receipt outcome",async()=>{
  const x=multi("PRIMARY_BACKSTOP");x.env.TRAVNR_RELAY_FULL_RETENTION_APPROVED="1";
  const q=await runPulse(x.env,x.opts);
- assert.match(q.reason,/FULL_RETENTION_JOB_SET|FULL_RETENTION_RESEARCH_STEP/);assert.equal(x.posts(),0);
+ assert.match(q.status,/DEFER_RECENT_FULL_RETENTION_WAKE/);assert.equal(x.posts(),0);
 });
 
-test("full retention never bootstraps from the selected primary-only read-only receipt",async()=>{
+test("full retention first wake uses its separate scope, never the selected primary-only VERIFY receipt",async()=>{
  const x=multi("PRIMARY_BACKSTOP","coldStart");
  x.env.TRAVNR_RELAY_FULL_RETENTION_APPROVED="1";
  x.env.TRAVNR_RELAY_PRIMARY_VERIFY_RUN_ID="202";
  const q=await runPulse(x.env,x.opts);
- assert.match(q.status,/NO_CURRENT_MAIN_FULL_RETENTION_APPLY_BASELINE/);
- assert.equal(x.posts(),0);
+ assert.equal(q.targetRunId,201);
+ assert.equal(x.posts(),1);
+ assert(x.events.some(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED"&&e.previousCleanupVerified===false));
 });
 // Match actual projected production receipt (44929165704, job 136921785419),
 // including PostgreSQL offset timestamps and no nested SQL-only flags.
@@ -398,7 +399,7 @@ test("newly due metadata at locked sweep can retire without masking source-beari
    {...receipt,receipts:[{...batch,independentAggregateReceiptVerified:false}]}
   ])assert.throws(()=>check(bad),/FULL_RETENTION_NATIVE_PRIVATE_APPLY/);
 });
-test("native dual-job success is not enough if private APPLY was not executed",async()=>{
+test("native predecessor private APPLY or VERIFY log is not a prerequisite for a new separately approved due-only wake",async()=>{
  for(const apply of [true,false]){
   const x=multi("PRIMARY_BACKSTOP");x.env.TRAVNR_RELAY_FULL_RETENTION_APPROVED="1";
   const get=x.opts.fetcher;
@@ -414,8 +415,8 @@ test("native dual-job success is not enough if private APPLY was not executed",a
    return get(url,init);
   };
   const q=await runPulse(x.env,x.opts);
-  if(apply){assert.equal(q.targetRunId,201);assert.equal(x.posts(),1);}
-  else{assert.match(q.reason,/FULL_RETENTION_NATIVE_PRIVATE_APPLY_RECEIPT/);assert.equal(x.posts(),0);}
+  assert.equal(q.targetRunId,201);assert.equal(x.posts(),1);
+  assert(x.events.some(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED"&&e.previousCleanupVerified===false));
  }
 });
 

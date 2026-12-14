@@ -415,7 +415,7 @@ test("on-time metadata-only cleanup cannot waive an unrelated failure",()=>{
  assert.throws(()=>review(f),/HOLD_FULL_RETENTION_RECOVERY_DEADLINE_EVIDENCE/);
 });
 
-function pulse(f=clone(observed),{now=NOW,active=false,drift=false,ackUnknown=false,full=true}={}){
+function pulse(f=clone(observed),{now=NOW,active=false,drift=false,ackUnknown=false,full=true,denyOldReceipt=false}={}){
  const token="github_pat_"+"x".repeat(32),relaySha="b".repeat(40),events=[];let posts=0;
  const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:RELAY,GITHUB_REF:"refs/heads/main",GITHUB_EVENT_NAME:"workflow_dispatch",
   GITHUB_RUN_ATTEMPT:"1",GITHUB_RUN_ID:"9000",GITHUB_SHA:relaySha,GITHUB_TOKEN:token,TRAVNR_TARGET_ACTIONS_TOKEN:token,
@@ -439,7 +439,7 @@ function pulse(f=clone(observed),{now=NOW,active=false,drift=false,ackUnknown=fa
    return wrap({total_count:rows.length,workflow_runs:rows});
   }
   if(url===root+TARGET+"/actions/workflows/"+PRIMARY+"/runs?branch=main&per_page=20")return wrap({total_count:1,workflow_runs:[f.run]});
-  if(url===root+TARGET+"/actions/runs/"+f.run.id+"/jobs?filter=latest&per_page=100")return wrap(f.jobs);
+  if(url===root+TARGET+"/actions/runs/"+f.run.id+"/jobs?filter=latest&per_page=100"){if(denyOldReceipt)throw Error("historical receipt unavailable");return wrap(f.jobs);}
   if(url===root+TARGET+"/actions/jobs/141043188597/logs"){
    assert.equal(init.redirect,"manual");assert.match(init.headers.Authorization,/^Bearer /);
    return new Response("",{status:302,headers:{Location:"https://logs.blob.core.windows.net/late-private?sig=fixture"}});
@@ -452,17 +452,20 @@ function pulse(f=clone(observed),{now=NOW,active=false,drift=false,ackUnknown=fa
  };
  return {run:()=>runPulse(env,{fetcher,now:()=>now,sleep:async()=>{},emit:e=>events.push(e)}),posts:()=>posts,events};
 }
-test("relay advances with exactly one new due-only dispatch after verified cleanup",async()=>{
+test("relay advances with exactly one new due-only dispatch without consuming the historical cleanup receipt",async()=>{
  const p=pulse(),r=await p.run();assert.equal(r.targetRunId,9001);assert.equal(p.posts(),1);
- const proof=p.events.find(e=>e.status==="PRIOR_PRIVATE_RETENTION_DEADLINE_INCIDENT_CLEANUP_VERIFIED");
- assert.equal(proof.priorRunId,46165883376);assert.equal(proof.deadlineIncidentPreserved,true);
+ const proof=p.events.find(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED");
+ assert.equal(proof.priorRunId,46165883376);assert.equal(proof.previousCleanupVerified,false);assert.equal(proof.previousMutationReplayAuthorized,false);assert.equal(proof.historicalDeadlineIncidentCleared,false);
  assert.equal(r.providerCallsByRelay,0);assert.equal(r.databaseWritesByRelay,0);assert.equal(r.paidAuthorityGranted,false);
 });
 for(const [name,options] of [["existing active target",{active:true}],["target main drift",{drift:true}],["recent verified cleanup",{now:Date.parse("2026-11-28T16:40:00Z")}],["primary-only lane",{full:false}]])
  test("relay does not POST after "+name,async()=>{const p=pulse(clone(observed),options);await p.run();assert.equal(p.posts(),0);});
-test("relay leaves uncertain cleanup held and never posts",async()=>{
+test("historical uncertain cleanup stays unverified; fresh separately scoped due-only wake does not replay it",async()=>{
  const f=clone(observed);f.private.receipts[0].commitAck=false;
- const p=pulse(f),r=await p.run();assert.match(r.reason,/FULL_RETENTION_RECOVERY_BATCH_RECEIPT/);assert.equal(p.posts(),0);
+ assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,output(f),f.run.head_sha,NOW),/FULL_RETENTION_RECOVERY_BATCH_RECEIPT/);
+ const p=pulse(f),r=await p.run();assert.equal(r.targetRunId,9001);assert.equal(p.posts(),1);
+ const notice=p.events.find(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED");
+ assert.equal(notice.previousCleanupVerified,false);assert.equal(notice.previousMutationReplayAuthorized,false);
 });
 test("new target POST with unknown ACK never retries",async()=>{
  const p=pulse(clone(observed),{ackUnknown:true});
@@ -1941,4 +1944,12 @@ test("F015/W067/H067: actual owner recovery clears 16 eligible originals and 11 
  const rows=f.log.split("\n");
  const edit=(i,mutate)=>rows.map((line,k)=>{if(k!==i)return line;const at=line.indexOf("{");const receipt=JSON.parse(line.slice(at));mutate(receipt);return line.slice(0,at)+JSON.stringify(receipt)}).join("\n");
  for(const [i,mutate] of [[0,x=>x.receipts[0].independentReadback=false],[0,x=>x.after.hardDueOriginals=1],[0,x=>x.deadlineEvidenceHold=false],[1,x=>x.status="UNREVIEWED_CONTINUATION"],[2,x=>x.receipts[0].commitAck=false],[2,x=>x.after.duePackets=1],[2,x=>x.receipts[0].claimsPreserved=13]])assert.throws(()=>verify(edit(i,mutate)),/HOLD_FULL_RETENTION_RECOVERY_/);
+});
+
+
+test("W067/S040 actual Dec14 failure class: missing prior job logs cannot prevent a new due-only wake; active and ambiguous dispatch still hold",async()=>{
+ const p=pulse(clone(observed),{denyOldReceipt:true});const result=await p.run();
+ assert.equal(result.targetRunId,9001);assert.equal(p.posts(),1);
+ assert.equal(p.events.find(e=>e.status==="FULL_RETENTION_FRESH_DUE_ONLY_WAKE_PRIOR_OUTCOME_UNVERIFIED").previousCleanupVerified,false);
+ const busy=pulse(clone(observed),{denyOldReceipt:true,active:true});await busy.run();assert.equal(busy.posts(),0);
 });
