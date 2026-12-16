@@ -219,7 +219,8 @@ test("new independent wake audit accepts six real route ACKs without certifying 
  // Actual Dec4 wake shape includes the independently scheduled heartbeat.
  const hb={lane:"CONTROLLER_HEARTBEAT",status:"ACK_NOT_COLLECTION_PROOF",runId:206};
  const draw={lane:"EARLY_DRAW",status:"ACK_NOT_COLLECTION_PROOF",runId:207};
- for(const optional of [[hb],[draw],[hb,draw]]){
+ const adsb={lane:"ADSB_STUDY",status:"ACK_NOT_COLLECTION_PROOF",runId:208};
+ for(const optional of [[hb],[draw],[hb,draw],[adsb],[hb,adsb],[draw,adsb],[hb,draw,adsb]]){
   const got=v({...receipt,lanes:[...receipt.lanes,...optional]});
   assert.equal(got.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
   assert.equal(got.independentAcknowledgedLanes,6+optional.length);
@@ -232,7 +233,13 @@ test("new independent wake audit accepts six real route ACKs without certifying 
   assert.deepEqual(got.independentReviewLanes,review?["CONTROLLER_HEARTBEAT"]:[]);
   assert.equal(got.independentAcknowledgedLanes,6);
   assert.equal(got.targetCollectionVerified,false);
+  const adsbDeferred=v({...receipt,lanes:[...receipt.lanes,{lane:"ADSB_STUDY",status}]});
+  assert.equal(adsbDeferred.status,review?"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED":"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
+  assert.deepEqual(adsbDeferred.independentReviewLanes,review?["ADSB_STUDY"]:[]);
+  assert.equal(adsbDeferred.independentAcknowledgedLanes,6);
+  assert.equal(adsbDeferred.targetCollectionVerified,false);
   assert.throws(()=>v({...receipt,lanes:[{lane:"SOURCE_POST",status},...receipt.lanes.slice(1)]}),/INDEPENDENT_WAKE_LANE_STATUS/);
+  assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,{lane:"EARLY_DRAW",status}]}),/INDEPENDENT_WAKE_LANE_STATUS/);
  }
  for(const extra of [null,{...hb,lane:"UNKNOWN"},{...hb,runId:200},{...hb,status:"UNKNOWN"},{...hb,status:"RECENT_RUN_DEFERRED"}])
   assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,extra]}),/INDEPENDENT_WAKE_/);

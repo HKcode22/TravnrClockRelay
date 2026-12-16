@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Owner-only exact relay release after an independently identified paused target cutover.
+/** Owner-only exact relay release after an independently identified target cutover.
  * Only the reviewed relay merge and existing executable-pin values change.
  * No provider/DB access, route change, secret access, dispatch or cancellation.
  */
@@ -8,6 +8,9 @@ import {pathToFileURL} from "node:url";
 export const RELAY_OLD_MAIN="2d96b22345908aa4334335aa899aec71b2fec2cb";
 export const RELAY_CUTOVER_APPLY="APPLY_EXACT_RETENTION_RELAY_SUCCESSOR";
 export const RELAY_CUTOVER_RECOVER="RECOVER_EXACT_MERGED_RETENTION_RELAY_SUCCESSOR";
+// Explicit active-target mode: relay-only handover; no target route mutation.
+export const RELAY_CUTOVER_APPLY_ACTIVE="APPLY_EXACT_RETENTION_RELAY_SUCCESSOR_TARGET_ACTIVE";
+export const RELAY_CUTOVER_RECOVER_ACTIVE="RECOVER_EXACT_MERGED_RETENTION_RELAY_SUCCESSOR_TARGET_ACTIVE";
 const R="HKcode22/TravnrClockRelay",T="HKcode22/ReplitTranvr";
 const PIN="P6_RELAY_APPROVED_EXECUTABLE_SHA";
 const CI_PATH=".github/workflows/external-clock.yml";
@@ -17,16 +20,37 @@ const CI_PATH=".github/workflows/external-clock.yml";
 const VARIABLE_PAGE_SIZE=30,VARIABLE_LIMIT=1000;
 export const RELAY_CUTOVER_TEST_STEP="Run node --test relay.test.mjs retention-recovery.test.mjs owner-retention-relay-cutover.test.mjs isolated/independent-wake.test.mjs";
 const ACTIVE=["queued","in_progress","waiting","requested","pending"];
+const PAUSED_TARGET_LANES=[
+ [".github/workflows/phase5-one-signed-day-source-child-dispatch.yml","SOURCE_CHILD"],
+ [".github/workflows/phase5-one-signed-future-post-v0083-main-manual.yml","POST_CHILD"]
+];
 const SHA=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
 const ID=x=>Number.isSafeInteger(x)&&x>0;
 const fail=reason=>{throw Error("HOLD_RETENTION_RELAY_CUTOVER_"+reason);};
 
-export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms))}){
+// A status-filtered Actions result can change while the census is read.
+// Positive or uncertain observations can never certify a quiet cutover.
+// Report fixed lane/category only; no raw response or authorization data.
+export function classifyRelayActiveHistory(r,state){
+ if(!ACTIVE.includes(state)||!Number.isSafeInteger(r?.total_count)||r.total_count<0||
+    !Array.isArray(r.workflow_runs)||r.workflow_runs.length>100)return "INVALID_SHAPE";
+ if(r.workflow_runs.some(x=>!ID(x?.id)||x.head_branch!=="main"||
+    ![...ACTIVE,"completed"].includes(x.status)))return "INVALID_RUN_IDENTITY";
+ if(new Set(r.workflow_runs.map(x=>x.id)).size!==r.workflow_runs.length)return "DUPLICATE_RUN";
+ if(r.total_count!==r.workflow_runs.length)return "COUNT_CHANGED_OR_TRUNCATED";
+ if(r.workflow_runs.some(x=>x.status!==state))return "STATUS_TRANSITION_OR_FILTER_DRIFT";
+ return r.total_count>0?"ACTIVE":"EMPTY";
+}
+
+export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),onHistoryDiagnostic=()=>{}}){
  const {mode,targetMainSha,headSha,prNumber,ciRunId,relayBaseSha=RELAY_OLD_MAIN,targetPrNumber=985}=scope??{};
  // Historical callers retain the exact historical defaults. Any successor
  // supplies both reviewed authorities; a mixed default/explicit scope is
  // not sufficient evidence of an independently identified release.
- if(![RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER].includes(mode)||!SHA(targetMainSha)||
+ const activeTarget=[RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE].includes(mode);
+ const applying=[RELAY_CUTOVER_APPLY,RELAY_CUTOVER_APPLY_ACTIVE].includes(mode);
+ if(![RELAY_CUTOVER_APPLY,RELAY_CUTOVER_RECOVER,RELAY_CUTOVER_APPLY_ACTIVE,RELAY_CUTOVER_RECOVER_ACTIVE].includes(mode)||!SHA(targetMainSha)||
+    activeTarget&&(!Object.hasOwn(scope??{},"relayBaseSha")||!Object.hasOwn(scope??{},"targetPrNumber"))||
     !SHA(relayBaseSha)||!SHA(headSha)||headSha===relayBaseSha||!ID(prNumber)||prNumber<=31||!ID(ciRunId)||
     !ID(targetPrNumber)||Object.hasOwn(scope??{},"relayBaseSha")!==Object.hasOwn(scope??{},"targetPrNumber")||
     typeof gh!=="function")fail("SCOPE");
@@ -49,8 +73,13 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   const target=await api("repos/"+T+"/pulls/"+targetPrNumber);
   if(target?.merged!==true||target.state!=="closed"||target.merge_commit_sha!==targetMainSha)fail("TARGET_NOT_EXACT_MERGED");
   const t=[await vars(T),await vars(T,"phase6-protected-runtime")];
+  const routes=["P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED","P6_PRIVATE_POST_PARENT_ENABLED","P6_NONPAID_SOURCE_SCHEDULE_ENABLED"];
+  const expectedRoute=activeTarget?"true":"false";
+  for(const key of routes){
+   if(t[0].values.get(key)!==expectedRoute||
+     (activeTarget?t[1].values.get(key)!==expectedRoute:t[1].values.has(key)&&t[1].values.get(key)!==expectedRoute))fail("TARGET_ROUTE_STATE");
+  }
   const targetExpected={
-   P6_PRIVATE_SOURCE_STORED_DISPATCH_ENABLED:"false",P6_PRIVATE_POST_PARENT_ENABLED:"false",P6_NONPAID_SOURCE_SCHEDULE_ENABLED:"false",
    P6_PHASE5B_RUNTIME_EXECUTABLE_SHA:targetMainSha,P5_PRIMARY_FIDS_EXPIRY_APPROVED_MAIN_SHA:targetMainSha,P7_EXPIRY_APPROVED_MAIN_SHA:targetMainSha,
    P5_PRIMARY_FIDS_EXPIRY_ENABLED:"true",P5_PRIMARY_FIDS_BACKSTOP_ENABLED:"true",P6_FULL_RETENTION_BACKSTOP_ENABLED:"true",P7_EXPIRY_ENABLED:"true",
    P5_PRIMARY_FIDS_EXPIRY_APPROVAL:"APPLY_REVIEWED_PRIMARY_FIDS_EXPIRY_ONLY_NO_PROVIDER",
@@ -76,22 +105,32 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
   return relay.filter(row=>row.values.has(PIN));
  };
  const quiet=async()=>{
-  // Existing paid children must be drained; flags alone are not that evidence.
-  const endpoints=["repos/"+R+"/actions/runs",
-   "repos/"+T+"/actions/workflows/phase5-one-signed-day-source-child-dispatch.yml/runs",
-   "repos/"+T+"/actions/workflows/phase5-one-signed-future-post-v0083-main-manual.yml/runs"];
+  // Active-target mode changes ONLY this relay's executable pins, never
+  // the target main, target route controls, target pins or target workflow
+  // state. Existing admitted target work therefore need not drain. The
+  // relay itself must still be quiet; target identity and configuration
+  // are independently renewed before merge, before pin writes and after.
+  // Historical paused mode retains its original exact target child census.
+  const endpoints=[{path:"repos/"+R+"/actions/runs",lane:"RELAY"}];
+  if(!activeTarget)for(const [path,lane] of PAUSED_TARGET_LANES)
+   endpoints.push({path:"repos/"+T+"/actions/workflows/"+path.split("/").at(-1)+"/runs",lane});
+  const emit=(lane,requestedState,category,count)=>{try{onHistoryDiagnostic({lane,requestedState,category,...(count===undefined?{}:{count})});}catch{}};
   const until=now()+180000;
   for(let attempt=0;attempt<37;attempt++){
-   let active=0;
-   for(const endpoint of endpoints)for(const state of ACTIVE){
-    const r=await api(endpoint+"?branch=main&status="+state+"&per_page=100");
-    if(!Number.isSafeInteger(r?.total_count)||r.total_count<0||r.total_count>100||!Array.isArray(r.workflow_runs)||
-       r.workflow_runs.length!==r.total_count||new Set(r.workflow_runs.map(x=>x?.id)).size!==r.workflow_runs.length||
-       r.workflow_runs.some(x=>!ID(x?.id)||x.status!==state||x.head_branch!=="main"))fail("ACTIVE_HISTORY_UNVERIFIED");
-    active+=r.total_count;
+   let active=false,uncertain=false;
+   for(const {path,lane} of endpoints)for(const state of ACTIVE){
+    const r=await api(path+"?branch=main&status="+state+"&per_page=100");
+    const category=classifyRelayActiveHistory(r,state);
+    if(category==="EMPTY")continue;
+    if(category==="ACTIVE"){active=true;emit(lane,state,"ACTIVE",r.total_count);continue;}
+    emit(lane,state,category);
+    if(category==="COUNT_CHANGED_OR_TRUNCATED"||category==="STATUS_TRANSITION_OR_FILTER_DRIFT"){
+     uncertain=true;continue;
+    }
+    fail("ACTIVE_HISTORY_UNVERIFIED");
    }
-   if(active===0)return;
-   if(attempt===36||now()+5000>until)fail("ACTIVE_WORK_NO_CANCEL");
+   if(!active&&!uncertain)return;
+   if(attempt===36||now()+5000>until)fail(uncertain?"ACTIVE_HISTORY_UNVERIFIED":"ACTIVE_WORK_NO_CANCEL");
    await sleep(5000);
   }
  };
@@ -130,7 +169,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  const commit=await api("repos/"+R+"/git/commits/"+headSha);
  if(commit?.sha!==headSha||!SHA(commit.tree?.sha))fail("HEAD_TREE");
  let p=await pr(),newMain,mergeAttempted=false;
- if(mode===RELAY_CUTOVER_APPLY){
+ if(applying){
   if(p.state!=="open"||p.merged!==false||await main(R)!==relayBaseSha)fail("OPEN_RELEASE_REQUIRED_NO_REPLAY");
   if(p.draft!==false||p.mergeable!==true||p.auto_merge!==null)fail("OWNER_READY_OR_EXACT_PR_REQUIRED");
   if((await api("repos/"+R))?.allow_merge_commit!==true)fail("MERGE_METHOD");
@@ -173,7 +212,7 @@ export async function runOwnerRetentionRelayCutover(scope,{gh,now=Date.now,sleep
  }
  const final=await verifyVariables([newMain]);
  if(JSON.stringify(paths)!==JSON.stringify(final.map(x=>x.path).sort())||await main(R)!==newMain)fail("FINAL_READBACK");
- return {status:"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_WITH_PAID_ROUTES_PAUSED",targetMainSha,relayMainSha:newMain,
+ return {status:activeTarget?"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_TARGET_ROUTES_UNCHANGED_ACTIVE":"EXACT_RELAY_RETENTION_RECOVERY_DEPLOYED_WITH_PAID_ROUTES_PAUSED",targetMainSha,relayMainSha:newMain,
   prNumber,ciRunId,targetPrNumber,relayBaseSha,mergeAttempted,variableUpdates,paidRouteChanges:0,providerCalls:0,databaseWrites:0,
   workflowDispatches:0,cancelledRuns:0,actualNextRetentionExecutionVerified:false};
 }
@@ -190,6 +229,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(extra.length||!/^\d+$/.test(prText??"")||!/^\d+$/.test(ciText??"")||
     (baseText!==undefined||targetPrText!==undefined)&&(!SHA(baseText)||!/^\d+$/.test(targetPrText??"")))fail("ARGUMENTS");
   console.log(JSON.stringify(await runOwnerRetentionRelayCutover({mode,targetMainSha,headSha,prNumber:Number(prText),ciRunId:Number(ciText),
-   ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh})));
+   ...(baseText===undefined?{}:{relayBaseSha:baseText,targetPrNumber:Number(targetPrText)})},{gh,onHistoryDiagnostic:d=>console.error("P6_RELAY_CUTOVER_DIAG "+JSON.stringify(d))})));
  }catch(e){console.error(/^HOLD_RETENTION_RELAY_CUTOVER_[A-Z0-9_]+$/.test(e?.message??"")?e.message:"HOLD_RETENTION_RELAY_CUTOVER_REDACTED_NO_RETRY");process.exitCode=2;}
 }

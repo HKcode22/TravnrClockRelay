@@ -53,6 +53,7 @@ jobs:
       github.repository == 'HKcode22/TravnrClockRelay' &&
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
       github.run_attempt == 1 && vars.TRAVNR_RELAY_MODE == 'MULTI_LANE' &&
+      vars.P6_RELAY_APPROVED_EXECUTABLE_SHA == github.sha &&
       ((inputs.lane == 'PRIMARY_BACKSTOP' && vars.TRAVNR_RELAY_PRIMARY_ENABLED == '1') ||
       (inputs.lane == 'ROLLING_ROOT' && vars.TRAVNR_RELAY_ROLLING_ENABLED == '1' && vars.TRAVNR_RELAY_ROLLING_ROUTE != 'INDEPENDENT_WAKE'))
     environment: travnr-target-forward
