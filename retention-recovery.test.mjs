@@ -303,7 +303,7 @@ test("actual 204 packets and one index cleanup retains its failed deadline incid
  assert.equal(selectLatePrivateExpiryPrimaryJob(f.run,f.jobs,f.run.head_sha,NOW).id,141043188597);
  assert.deepEqual(review(f),{
   priorRunId:46165883376,primaryJobId:141043188597,phase7JobId:141043188733,
-  completedAtUtc:"2026-11-28T16:34:59.000Z",cleanupReadbackVerified:true,
+  completedAtUtc:"2026-11-28T16:35:00.000Z",cleanupReadbackVerified:true,
   deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false
  });
  assert.deepEqual(f,before);assert.equal(f.run.conclusion,"failure");
@@ -2015,7 +2015,7 @@ test("F015/W067/H067 T255: actual Dec15 V0107 late primary and current private r
  const result=verifyLatePrivateExpiryRecovery(f.run,f.jobs,f.log,f.sha,Date.parse(f.now));
  assert.deepEqual(result,{
   priorRunId:49576044352,primaryJobId:152654243265,phase7JobId:152654244278,
-  completedAtUtc:"2026-12-15T15:27:46.000Z",cleanupReadbackVerified:true,
+  completedAtUtc:"2026-12-15T15:27:47.000Z",cleanupReadbackVerified:true,
   deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,
   privateExpiryContinuedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:true
  });
@@ -2032,6 +2032,57 @@ test("F015/W067/H067 T255: actual Dec15 V0107 late primary and current private r
   [2,x=>x.deadlineDueObservedAtReadback=true],
   [2,x=>x.receipts[0].independentAggregateReceiptVerified=false],
   [2,x=>x.after.duePackets=1]
+ ])assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,edit(i,mutate),f.sha,Date.parse(f.now)),/HOLD_FULL_RETENTION_RECOVERY_/);
+});
+
+// Exact second Dec15 retention incident: full backstop dispatch 49663845310,
+// primary job 152969451281, independent Phase7 job 152969450319.
+const dec15BackstopLateRetention={
+ run:{id:49663845310,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+  path:".github/workflows/phase5-primary-fids-expiry-no-provider.yml",head_branch:"main",
+  display_title:"P5 FULL RETENTION BACKSTOP CHILD",event:"workflow_dispatch",run_attempt:1,
+  status:"completed",conclusion:"failure",created_at:"2026-12-15T22:30:36Z"},
+ jobs:{total_count:2,jobs:[
+  {id:152969451281,run_id:49663845310,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+   run_attempt:1,status:"completed",conclusion:"failure",name:"primary-fids-expiry",
+   started_at:"2026-12-15T22:45:06Z",completed_at:"2026-12-15T22:45:39Z",
+   steps:[{number:5,name:"Verify exact main and execute only bounded primary FIDS expiry",status:"completed",
+    conclusion:"failure",started_at:"2026-12-15T22:45:31Z",completed_at:"2026-12-15T22:45:37Z"}]},
+  {id:152969450319,run_id:49663845310,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+   run_attempt:1,status:"completed",conclusion:"success",name:"phase7-expiry",
+   started_at:"2026-12-15T22:31:03Z",completed_at:"2026-12-15T22:31:32Z",
+   steps:[{number:5,name:"Bounded derived research and temporary link due-only expiry",status:"completed",
+    conclusion:"success",started_at:"2026-12-15T22:31:25Z",completed_at:"2026-12-15T22:31:29Z"}]}
+ ]},
+ log:`2026-12-15T22:45:36.1307246Z {"providerCalls":0,"objectDeletions":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false,"distinctDbActorsVerified":true,"status":"PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED","before":{"schema":"v39.phase5.primary-fids-expiry-status.v1","observedAtUtc":"2026-12-15T22:45:33.467Z","liveOriginals":15,"eligibleOriginals":15,"hardDueOriginals":15,"eligibleNextHour":0,"hardDueNextHour":0,"unboundLiveOriginals":0,"markedExpiredPayloadPresent":0,"unlinkedUnexpiredPopulation":0,"unexpiredPopulationWithoutLiveOriginal":0,"deletionStopUnresolved":false,"providerCalls":0,"databaseWrites":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false},"after":{"schema":"v39.phase5.primary-fids-expiry-status.v1","observedAtUtc":"2026-12-15T22:45:36.042Z","liveOriginals":0,"eligibleOriginals":0,"hardDueOriginals":0,"eligibleNextHour":0,"hardDueNextHour":0,"unboundLiveOriginals":0,"markedExpiredPayloadPresent":0,"unlinkedUnexpiredPopulation":0,"unexpiredPopulationWithoutLiveOriginal":0,"deletionStopUnresolved":false,"providerCalls":0,"databaseWrites":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false},"receipts":[{"runId":"P5-PRIMARY-FIDS-SWEEP-4be79b12-6f09-47d6-84a3-74867bebcf1a","originalsCleared":15,"populationCleared":1436,"tombstones":1451,"remainingEligibleAtCutoff":0,"remainingHardDueAtCutoff":0,"earliestClearedHardDeadlineUtc":"2026-12-15T21:30:03.496963+00:00","commitAck":true,"independentReadback":true,"readbackObservedAtUtc":"2026-12-15T22:45:36.042Z","deadlineEvidenceHold":true}],"deadlineEvidenceHold":true,"databaseWritesPossible":true,"reviewedMainSha":"7c17d960b1188ae5ef48dc0cb3021007d9402016","primaryDeadlineProfile":"V0107_VERIFIED_FUTURE_POST_23H_MARGIN"}
+2026-12-15T22:45:36.1312694Z {"status":"PRIMARY_DEADLINE_INCIDENT_RETAINED_PRIVATE_FRESH_DUE_ONLY_ALLOWED","providerCalls":0,"phase6PaidGo":false}
+2026-12-15T22:45:37.0444785Z {"before":{"observedAtUtc":"2026-12-15T22:45:36.272267+00:00","duePackets":16,"dueIndexes":4,"expiredHeads":1,"foreignDuePackets":0,"foreignDueIndexes":0,"claims":16,"dueOperationalMetadataPackets":0,"deletionStopUnresolved":false},"dueOperationalMetadataPackets":0,"deadlineDueObservedAtInitialRead":true,"providerCalls":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false,"status":"PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED","after":{"observedAtUtc":"2026-12-15T22:45:36.958938+00:00","duePackets":0,"dueIndexes":0,"expiredHeads":0,"foreignDuePackets":0,"foreignDueIndexes":0,"claims":16,"dueOperationalMetadataPackets":0,"deletionStopUnresolved":false},"receipts":[{"runId":"P6-PRIVATE-SWEEP-4647c0db-a118-4f71-b002-bda9afdbe028","observedAtUtc":"2026-12-15T22:45:36.48859+00:00","packets":16,"indexRevisions":5,"earlierIndexRevisionsRetired":1,"claimsPreserved":16,"remainingDuePackets":0,"remainingExpiredHeads":0,"hardDueAtSweep":20,"commitAck":true,"independentAggregateReceiptVerified":true}],"deadlineDueObservedAtReadback":false,"deadlineDueObservedDuringSweep":true,"databaseWritesPossible":true,"reviewedMainSha":"7c17d960b1188ae5ef48dc0cb3021007d9402016"}
+2026-12-15T22:45:37.1041368Z ##[error]Process completed with exit code 2.`,
+ sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",now:"2026-12-16T06:34:00.000Z"
+};
+test("F015/W067/H067 T255: actual Dec15 full-backstop late cleanup preserves the deadline incident",()=>{
+ const f=dec15BackstopLateRetention;
+ const result=verifyLatePrivateExpiryRecovery(f.run,f.jobs,f.log,f.sha,Date.parse(f.now));
+ assert.deepEqual(result,{
+  priorRunId:49663845310,primaryJobId:152969451281,phase7JobId:152969450319,
+  completedAtUtc:"2026-12-15T22:45:39.000Z",cleanupReadbackVerified:true,
+  deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,
+  privateExpiryContinuedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:true
+ });
+ const rows=f.log.split("\n");
+ const edit=(i,mutate)=>rows.map((line,k)=>{
+  if(k!==i)return line;
+  const at=line.indexOf("{");const value=JSON.parse(line.slice(at));mutate(value);
+  return line.slice(0,at)+JSON.stringify(value);
+ }).join("\n");
+ for(const [i,mutate] of [
+  [0,x=>x.receipts[0].independentReadback=false],
+  [0,x=>x.receipts[0].deadlineEvidenceHold=false],
+  [0,x=>x.after.hardDueOriginals=1],
+  [1,x=>x.status="UNREVIEWED_CONTINUATION"],
+  [2,x=>x.receipts[0].independentAggregateReceiptVerified=false],
+  [2,x=>x.after.duePackets=1],
+  [2,x=>x.receipts[0].claimsPreserved=15]
  ])assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,edit(i,mutate),f.sha,Date.parse(f.now)),/HOLD_FULL_RETENTION_RECOVERY_/);
 });
 

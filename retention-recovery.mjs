@@ -273,6 +273,8 @@ export function verifyLatePrivateExpiryRecovery(run,jobs,log,expectedSha,now){
   verifyPrivateCleanup(records[1],expectedSha,checked.observed);
  }
  return {priorRunId:run.id,primaryJobId:primary.id,phase7JobId:research.id,
-  completedAtUtc:new Date(Math.min(time(primary.completed_at),time(research.completed_at))).toISOString(),
+  // The combined receipt set is complete only when both independently
+  // executed retention jobs have finished.
+  completedAtUtc:new Date(Math.max(time(primary.completed_at),time(research.completed_at))).toISOString(),
   cleanupReadbackVerified:true,deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,...continuation};
 }
