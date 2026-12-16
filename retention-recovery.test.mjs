@@ -2060,6 +2060,54 @@ const dec15BackstopLateRetention={
 2026-12-15T22:45:37.1041368Z ##[error]Process completed with exit code 2.`,
  sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",now:"2026-12-16T06:34:00.000Z"
 };
+// Actual Dec15 12:49Z failure: primary remained before its hard deadline,
+// while private retention already observed hard-due rows and cleared them.
+const dec15PrimaryOnTimePrivateLate={
+ run:{id:49543813158,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+  path:".github/workflows/phase5-primary-fids-expiry-no-provider.yml",head_branch:"main",
+  display_title:"P5 FULL RETENTION BACKSTOP CHILD",event:"workflow_dispatch",run_attempt:1,
+  status:"completed",conclusion:"failure",created_at:"2026-12-15T12:49:30Z"},
+ jobs:{total_count:2,jobs:[
+  {id:152539719912,run_id:49543813158,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+   run_attempt:1,status:"completed",conclusion:"failure",name:"primary-fids-expiry",
+   started_at:"2026-12-15T12:49:34Z",completed_at:"2026-12-15T12:49:53Z",
+   steps:[{number:5,name:"Verify exact main and execute only bounded primary FIDS expiry",status:"completed",
+    conclusion:"failure",started_at:"2026-12-15T12:49:48Z",completed_at:"2026-12-15T12:49:51Z"}]},
+  {id:152539720657,run_id:49543813158,head_sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",
+   run_attempt:1,status:"completed",conclusion:"success",name:"phase7-expiry",
+   started_at:"2026-12-15T12:49:39Z",completed_at:"2026-12-15T12:50:01Z",
+   steps:[{number:5,name:"Bounded derived research and temporary link due-only expiry",status:"completed",
+    conclusion:"success",started_at:"2026-12-15T12:49:56Z",completed_at:"2026-12-15T12:49:59Z"}]}
+ ]},
+ log:`2026-12-15T12:49:51.0321699Z {"providerCalls":0,"objectDeletions":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false,"distinctDbActorsVerified":true,"status":"PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED","before":{"schema":"v39.phase5.primary-fids-expiry-status.v1","observedAtUtc":"2026-12-15T12:49:49.295Z","liveOriginals":23,"eligibleOriginals":3,"hardDueOriginals":0,"eligibleNextHour":5,"hardDueNextHour":3,"unboundLiveOriginals":0,"markedExpiredPayloadPresent":0,"unlinkedUnexpiredPopulation":0,"unexpiredPopulationWithoutLiveOriginal":0,"deletionStopUnresolved":false,"providerCalls":0,"databaseWrites":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false},"after":{"schema":"v39.phase5.primary-fids-expiry-status.v1","observedAtUtc":"2026-12-15T12:49:50.994Z","liveOriginals":20,"eligibleOriginals":0,"hardDueOriginals":0,"eligibleNextHour":5,"hardDueNextHour":0,"unboundLiveOriginals":0,"markedExpiredPayloadPresent":0,"unlinkedUnexpiredPopulation":0,"unexpiredPopulationWithoutLiveOriginal":0,"deletionStopUnresolved":false,"providerCalls":0,"databaseWrites":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false},"receipts":[{"runId":"P5-PRIMARY-FIDS-SWEEP-0d417c58-e0f5-4c94-9327-a1a4f7ef4aa4","originalsCleared":3,"populationCleared":79,"tombstones":82,"remainingEligibleAtCutoff":0,"remainingHardDueAtCutoff":0,"earliestClearedHardDeadlineUtc":"2026-12-15T13:45:19.220726+00:00","commitAck":true,"independentReadback":true,"readbackObservedAtUtc":"2026-12-15T12:49:50.994Z","deadlineEvidenceHold":false}],"deadlineEvidenceHold":false,"databaseWritesPossible":true,"reviewedMainSha":"7c17d960b1188ae5ef48dc0cb3021007d9402016","primaryDeadlineProfile":"V0107_VERIFIED_FUTURE_POST_23H_MARGIN"}
+2026-12-15T12:49:51.4868899Z {"before":{"observedAtUtc":"2026-12-15T12:49:51.081693+00:00","duePackets":6,"dueIndexes":2,"expiredHeads":1,"foreignDuePackets":0,"foreignDueIndexes":0,"claims":15,"dueOperationalMetadataPackets":0,"deletionStopUnresolved":false},"dueOperationalMetadataPackets":0,"deadlineDueObservedAtInitialRead":true,"providerCalls":0,"backupOrPitrVerified":false,"completeRetentionDeploymentVerified":false,"phase6PaidGo":false,"status":"PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED","after":{"observedAtUtc":"2026-12-15T12:49:51.451657+00:00","duePackets":0,"dueIndexes":0,"expiredHeads":0,"foreignDuePackets":0,"foreignDueIndexes":0,"claims":15,"dueOperationalMetadataPackets":0,"deletionStopUnresolved":false},"receipts":[{"runId":"P6-PRIVATE-SWEEP-07194318-1e5b-4447-99fe-b6b0a38bf9f1","observedAtUtc":"2026-12-15T12:49:51.255707+00:00","packets":6,"indexRevisions":3,"earlierIndexRevisionsRetired":1,"claimsPreserved":15,"remainingDuePackets":0,"remainingExpiredHeads":0,"hardDueAtSweep":8,"commitAck":true,"independentAggregateReceiptVerified":true}],"deadlineDueObservedAtReadback":false,"deadlineDueObservedDuringSweep":true,"databaseWritesPossible":true,"reviewedMainSha":"7c17d960b1188ae5ef48dc0cb3021007d9402016"}
+2026-12-15T12:49:51.5159399Z ##[error]Process completed with exit code 2.`,
+ sha:"7c17d960b1188ae5ef48dc0cb3021007d9402016",now:"2026-12-16T06:34:00.000Z"
+};
+test("F015/W067/H067 T255: actual on-time primary plus late private sweep preserves both results",()=>{
+ const f=dec15PrimaryOnTimePrivateLate;
+ const result=verifyLatePrivateExpiryRecovery(f.run,f.jobs,f.log,f.sha,Date.parse(f.now));
+ assert.deepEqual(result,{
+  priorRunId:49543813158,primaryJobId:152539719912,phase7JobId:152539720657,
+  completedAtUtc:"2026-12-15T12:50:01.000Z",cleanupReadbackVerified:true,
+  deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false
+ });
+ const rows=f.log.split("\n");
+ const edit=(i,mutate)=>rows.map((line,k)=>{
+  if(k!==i)return line;
+  const at=line.indexOf("{");const value=JSON.parse(line.slice(at));mutate(value);
+  return line.slice(0,at)+JSON.stringify(value);
+ }).join("\n");
+ for(const [i,mutate] of [
+  [0,x=>x.receipts[0].independentReadback=false],
+  [0,x=>x.receipts[0].deadlineEvidenceHold=true],
+  [1,x=>x.receipts[0].commitAck=false],
+  [1,x=>x.receipts[0].hardDueAtSweep=7],
+  [1,x=>x.receipts[0].claimsPreserved=14],
+  [1,x=>x.after.duePackets=1],
+  [1,x=>x.deadlineDueObservedDuringSweep=false]
+ ])assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,edit(i,mutate),f.sha,Date.parse(f.now)),/HOLD_FULL_RETENTION_RECOVERY_/);
+});
 test("F015/W067/H067 T255: actual Dec15 full-backstop late cleanup preserves the deadline incident",()=>{
  const f=dec15BackstopLateRetention;
  const result=verifyLatePrivateExpiryRecovery(f.run,f.jobs,f.log,f.sha,Date.parse(f.now));
