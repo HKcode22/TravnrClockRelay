@@ -1947,6 +1947,94 @@ test("F015/W067/H067: actual owner recovery clears 16 eligible originals and 11 
 });
 
 
+const dec15ActualLateRetention = {
+  "run": {
+    "id": 49576044352,
+    "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+    "path": ".github/workflows/phase5-primary-fids-expiry-no-provider.yml",
+    "head_branch": "main",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "failure",
+    "event": "schedule",
+    "created_at": "2026-12-15T15:27:16Z"
+  },
+  "jobs": {
+    "total_count": 2,
+    "jobs": [
+      {
+        "completed_at": "2026-12-15T15:27:47Z",
+        "conclusion": "failure",
+        "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+        "id": 152654243265,
+        "name": "primary-fids-expiry",
+        "run_attempt": 1,
+        "run_id": 49576044352,
+        "started_at": "2026-12-15T15:27:19Z",
+        "status": "completed",
+        "steps": [
+          {
+            "completed_at": "2026-12-15T15:27:45Z",
+            "conclusion": "failure",
+            "name": "Verify exact main and execute only bounded primary FIDS expiry",
+            "number": 5,
+            "started_at": "2026-12-15T15:27:40Z",
+            "status": "completed"
+          }
+        ]
+      },
+      {
+        "completed_at": "2026-12-15T15:27:46Z",
+        "conclusion": "success",
+        "head_sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+        "id": 152654244278,
+        "name": "phase7-expiry",
+        "run_attempt": 1,
+        "run_id": 49576044352,
+        "started_at": "2026-12-15T15:27:19Z",
+        "status": "completed",
+        "steps": [
+          {
+            "completed_at": "2026-12-15T15:27:43Z",
+            "conclusion": "success",
+            "name": "Bounded derived research and temporary link due-only expiry",
+            "number": 5,
+            "started_at": "2026-12-15T15:27:41Z",
+            "status": "completed"
+          }
+        ]
+      }
+    ]
+  },
+  "log": "2026-12-15T15:27:44.8412108Z {\"providerCalls\":0,\"objectDeletions\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false,\"distinctDbActorsVerified\":true,\"status\":\"PRIMARY_FIDS_ELIGIBLE_AT_READBACK_CLEARED\",\"before\":{\"schema\":\"v39.phase5.primary-fids-expiry-status.v1\",\"observedAtUtc\":\"2026-12-15T15:27:42.844Z\",\"liveOriginals\":20,\"eligibleOriginals\":5,\"hardDueOriginals\":5,\"eligibleNextHour\":0,\"hardDueNextHour\":0,\"unboundLiveOriginals\":0,\"markedExpiredPayloadPresent\":0,\"unlinkedUnexpiredPopulation\":0,\"unexpiredPopulationWithoutLiveOriginal\":0,\"deletionStopUnresolved\":false,\"providerCalls\":0,\"databaseWrites\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false},\"after\":{\"schema\":\"v39.phase5.primary-fids-expiry-status.v1\",\"observedAtUtc\":\"2026-12-15T15:27:44.803Z\",\"liveOriginals\":15,\"eligibleOriginals\":0,\"hardDueOriginals\":0,\"eligibleNextHour\":0,\"hardDueNextHour\":0,\"unboundLiveOriginals\":0,\"markedExpiredPayloadPresent\":0,\"unlinkedUnexpiredPopulation\":0,\"unexpiredPopulationWithoutLiveOriginal\":0,\"deletionStopUnresolved\":false,\"providerCalls\":0,\"databaseWrites\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false},\"receipts\":[{\"runId\":\"P5-PRIMARY-FIDS-SWEEP-80606bd9-7826-4ba0-8b9c-f02bb054d2b9\",\"originalsCleared\":5,\"populationCleared\":88,\"tombstones\":93,\"remainingEligibleAtCutoff\":0,\"remainingHardDueAtCutoff\":0,\"earliestClearedHardDeadlineUtc\":\"2026-12-15T14:00:04.466333+00:00\",\"commitAck\":true,\"independentReadback\":true,\"readbackObservedAtUtc\":\"2026-12-15T15:27:44.803Z\",\"deadlineEvidenceHold\":true}],\"deadlineEvidenceHold\":true,\"databaseWritesPossible\":true,\"reviewedMainSha\":\"7c17d960b1188ae5ef48dc0cb3021007d9402016\",\"primaryDeadlineProfile\":\"V0107_VERIFIED_FUTURE_POST_23H_MARGIN\"}\n2026-12-15T15:27:44.8416030Z {\"status\":\"PRIMARY_DEADLINE_INCIDENT_RETAINED_PRIVATE_FRESH_DUE_ONLY_ALLOWED\",\"providerCalls\":0,\"phase6PaidGo\":false}\n2026-12-15T15:27:45.3619637Z {\"before\":{\"observedAtUtc\":\"2026-12-15T15:27:44.884882+00:00\",\"duePackets\":7,\"dueIndexes\":0,\"expiredHeads\":0,\"foreignDuePackets\":0,\"foreignDueIndexes\":0,\"claims\":15,\"dueOperationalMetadataPackets\":0,\"deletionStopUnresolved\":false},\"dueOperationalMetadataPackets\":0,\"deadlineDueObservedAtInitialRead\":true,\"providerCalls\":0,\"backupOrPitrVerified\":false,\"completeRetentionDeploymentVerified\":false,\"phase6PaidGo\":false,\"status\":\"PRIVATE_EXPIRY_DUE_AT_READBACK_CLEARED\",\"after\":{\"observedAtUtc\":\"2026-12-15T15:27:45.326084+00:00\",\"duePackets\":0,\"dueIndexes\":0,\"expiredHeads\":0,\"foreignDuePackets\":0,\"foreignDueIndexes\":0,\"claims\":15,\"dueOperationalMetadataPackets\":0,\"deletionStopUnresolved\":false},\"receipts\":[{\"runId\":\"P6-PRIVATE-SWEEP-b9d97455-d630-4106-bb5b-f948c2d47e1b\",\"observedAtUtc\":\"2026-12-15T15:27:45.140927+00:00\",\"packets\":7,\"indexRevisions\":0,\"earlierIndexRevisionsRetired\":0,\"claimsPreserved\":15,\"remainingDuePackets\":0,\"remainingExpiredHeads\":0,\"hardDueAtSweep\":7,\"commitAck\":true,\"independentAggregateReceiptVerified\":true}],\"deadlineDueObservedAtReadback\":false,\"deadlineDueObservedDuringSweep\":true,\"databaseWritesPossible\":true,\"reviewedMainSha\":\"7c17d960b1188ae5ef48dc0cb3021007d9402016\"}\n2026-12-15T15:27:45.3856746Z ##[error]Process completed with exit code 2.",
+  "sha": "7c17d960b1188ae5ef48dc0cb3021007d9402016",
+  "now": "2026-12-16T06:04:00.000Z"
+};
+test("F015/W067/H067 T255: actual Dec15 V0107 late primary and current private readback preserve both incidents",()=>{
+ const f=dec15ActualLateRetention;
+ const result=verifyLatePrivateExpiryRecovery(f.run,f.jobs,f.log,f.sha,Date.parse(f.now));
+ assert.deepEqual(result,{
+  priorRunId:49576044352,primaryJobId:152654243265,phase7JobId:152654244278,
+  completedAtUtc:"2026-12-15T15:27:46.000Z",cleanupReadbackVerified:true,
+  deadlineIncidentPreserved:true,retentionDeadlineGuaranteed:false,
+  privateExpiryContinuedAfterPrimaryDeadlineIncident:true,fullRetentionCleanupVerified:true
+ });
+ const edit=(i,mutate)=>f.log.split("\n").map((line,k)=>{
+  if(k!==i)return line;
+  const at=line.indexOf("{");const value=JSON.parse(line.slice(at));mutate(value);
+  return line.slice(0,at)+JSON.stringify(value);
+ }).join("\n");
+ for(const [i,mutate] of [
+  [0,x=>x.receipts[0].independentReadback=false],
+  [0,x=>x.after.hardDueOriginals=1],
+  [0,x=>x.deadlineEvidenceHold=false],
+  [1,x=>x.status="UNREVIEWED_CONTINUATION"],
+  [2,x=>x.deadlineDueObservedAtReadback=true],
+  [2,x=>x.receipts[0].independentAggregateReceiptVerified=false],
+  [2,x=>x.after.duePackets=1]
+ ])assert.throws(()=>verifyLatePrivateExpiryRecovery(f.run,f.jobs,edit(i,mutate),f.sha,Date.parse(f.now)),/HOLD_FULL_RETENTION_RECOVERY_/);
+});
+
 test("W067/S040 actual Dec14 failure class: missing prior job logs cannot prevent a new due-only wake; active and ambiguous dispatch still hold",async()=>{
  const p=pulse(clone(observed),{denyOldReceipt:true});const result=await p.run();
  assert.equal(result.targetRunId,9001);assert.equal(p.posts(),1);
