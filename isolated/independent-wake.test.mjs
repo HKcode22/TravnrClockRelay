@@ -15,7 +15,12 @@ function fixture({fault,drift=false,busy,readFail}={}){
   if(init.method==="GET"){
    if(url.endsWith("/git/ref/heads/main"))return Response.json({object:{sha:drift?"0".repeat(40):target}});
    const u=new URL(url),r=routes.find(r=>u.pathname.endsWith("/"+r.workflow+"/runs"));
-   assert(r);assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
+   assert(r);
+   if(r.lane==="PRIMARY_RETENTION"&&!u.searchParams.has("status")){
+    assert.equal(u.searchParams.get("per_page"),"1");
+    return Response.json({total_count:0,workflow_runs:[]});
+   }
+   assert(["queued","in_progress","waiting","requested","pending"].includes(u.searchParams.get("status")));
    assert.equal(u.searchParams.get("per_page"),"1");
    if(r.lane===readFail)throw Error("fixture active read unavailable");
    // Inconsistent page length is deliberately not a global hold.
@@ -23,7 +28,8 @@ function fixture({fault,drift=false,busy,readFail}={}){
   }
   const route=routes.find(r=>url.endsWith("/"+r.workflow+"/dispatches"));
   assert(route);
-  assert.deepEqual(JSON.parse(init.body),{ref:"main",return_run_details:true,inputs:route.inputs});
+  assert.deepEqual(JSON.parse(init.body),{ref:"main",return_run_details:true,
+   inputs:route.lane==="PRIMARY_RETENTION"?{...route.inputs,approved_main_sha:target}:route.inputs});
   if(route.lane===fault)throw Error("synthetic uncertain dispatch");
   const id=12345+calls.length;
   return Response.json({workflow_run_id:id,run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/"+id,
@@ -33,8 +39,8 @@ function fixture({fault,drift=false,busy,readFail}={}){
 }
 test("one independent wake per reviewed route, no run-history requests",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
- assert.equal(out.lanes.length,7);assert.equal(f.calls.length,43);
- assert.equal(new Set(f.calls.filter(x=>x.method==="POST").map(x=>x.url)).size,7);
+ assert.equal(out.lanes.length,8);assert.equal(f.calls.length,50);
+ assert.equal(new Set(f.calls.filter(x=>x.method==="POST").map(x=>x.url)).size,8);
  assert(out.lanes.every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
  assert.equal(out.providerCalls,0);assert.equal(out.paidAuthorityGranted,false);
 });
@@ -42,7 +48,7 @@ test("uncertain SOURCE/POST parent acknowledgment does not block other lanes and
  const f=fixture({fault:"SOURCE_POST"}),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
  assert.equal(out.lanes[0].status,"ACK_UNKNOWN_OR_REFUSED");
  assert(out.lanes.slice(1).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
- assert.equal(f.calls.length,43);
+ assert.equal(f.calls.length,50);
 });
 test("separate executable pin, target main drift, scope, credential and policy checks",async()=>{
  for(const e of [{...env,GITHUB_RUN_ATTEMPT:"2"},{...env,TRAVNR_RELAY_ROLLING_ENABLED:"0"},{...env,DATABASE_URL:"not allowed"},{...env,TRAVNR_RELAY_ROLLING_ROUTE:"DIRECT_TICK"},{...env,P6_RELAY_APPROVED_EXECUTABLE_SHA:target}]){
@@ -60,7 +66,7 @@ test("S025/S026 forwards only the neutral existing early draw cycle, never claim
 });
 test("early draw only near original six-slot clock, all other lanes unaffected",async()=>{
  const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>Date.parse("2026-11-25T03:40:00.000Z")});
- assert.equal(out.lanes.length,6);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
+ assert.equal(out.lanes.length,7);assert(!out.lanes.some(x=>x.lane==="EARLY_DRAW"));
 });
 
 test("active count mismatch is local; an unavailable active read defers only its own route",async()=>{
@@ -68,7 +74,7 @@ test("active count mismatch is local; an unavailable active read defers only its
  assert.equal(out.lanes[0].status,"ACTIVE_DEFERRED");
  assert.equal(out.lanes.find(x=>x.lane==="T24").status,"ACTIVE_READ_UNAVAILABLE_DEFERRED");
  assert(out.lanes.filter(x=>!["SOURCE_POST","T24"].includes(x.lane)).every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
- assert.equal(f.calls.filter(x=>x.method==="POST").length,5);
+ assert.equal(f.calls.filter(x=>x.method==="POST").length,6);
 });
 
 test("slow first route cannot serialize its paired independent lane; concurrency stays bounded",async()=>{
@@ -85,7 +91,7 @@ test("slow first route cannot serialize its paired independent lane; concurrency
  release();
  const result=await pending;
  assert.deepEqual(result.lanes.map(x=>x.lane),routes.filter(x=>x.lane!=="CONTROLLER_HEARTBEAT").map(x=>x.lane));
- assert.equal(f.calls.filter(x=>x.method==="POST").length,7);
+ assert.equal(f.calls.filter(x=>x.method==="POST").length,8);
 });
 test("deadline crossed during active reads prevents a POST, never retries",async()=>{
  const f=fixture();let time=clock;
@@ -149,4 +155,62 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  const out=await independentWake(env,{fetcher,now:()=>time});
  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+});
+
+test("due-only retention joins existing independent wake but never grants paid or claims expiry completed",async()=>{
+ const f=fixture(),out=await independentWake(env,{fetcher:f.fetcher,now:()=>clock});
+ const p=f.calls.filter(x=>x.method==="POST"&&x.url.includes("phase5-primary-fids-expiry-no-provider.yml"));
+ assert.equal(p.length,1);
+ assert.deepEqual(JSON.parse(p[0].body).inputs,{
+  confirm:"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION",approved_main_sha:target});
+ assert.equal(out.lanes.find(x=>x.lane==="PRIMARY_RETENTION").status,"ACK_NOT_COLLECTION_PROOF");
+ assert.equal(out.providerCalls,0);assert.equal(out.databaseWrites,0);assert.equal(out.paidAuthorityGranted,false);
+});
+test("a recent valid native primary expiry run defers only retention, not PRE/SOURCE",async()=>{
+ const f=fixture(),fetcher=async(url,init)=>{
+  if(init.method==="GET"&&url.includes("primary-fids-expiry-no-provider.yml/runs?branch=main&per_page=1"))
+   return Response.json({total_count:1,workflow_runs:[{
+    id:100,path:".github/workflows/phase5-primary-fids-expiry-no-provider.yml",
+    head_sha:target,head_branch:"main",status:"completed",conclusion:"success",
+    created_at:new Date(clock-2*60000).toISOString()}]});
+  return f.fetcher(url,init);
+ };
+ const out=await independentWake(env,{fetcher,now:()=>clock});
+ assert.equal(out.lanes.find(x=>x.lane==="PRIMARY_RETENTION").status,"RETENTION_RECENT_EXISTING_RUN_DEFERRED");
+ assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("primary-fids-expiry-no-provider.yml")));
+ assert.equal(out.lanes.find(x=>x.lane==="SOURCE_POST").status,"ACK_NOT_COLLECTION_PROOF");
+});
+test("production retention metadata drift or failed read is local and never dispatches unknown SHA",async()=>{
+ for(const mode of ["drift","unavailable"]){
+  const f=fixture(),fetcher=async(url,init)=>{
+   if(init.method==="GET"&&url.includes("primary-fids-expiry-no-provider.yml/runs?branch=main&per_page=1")){
+    if(mode==="unavailable")throw Error("auth unavailable");
+    return Response.json({total_count:1,workflow_runs:[{id:100,
+     path:".github/workflows/phase5-primary-fids-expiry-no-provider.yml",
+     head_sha:"0".repeat(40),head_branch:"main",status:"completed",conclusion:"success",
+     created_at:new Date(clock-60000000).toISOString()}]});
+   }
+   return f.fetcher(url,init);
+  };
+  const result=await independentWake(env,{fetcher,now:()=>clock});
+  assert.equal(result.lanes.find(x=>x.lane==="PRIMARY_RETENTION").status,
+   mode==="drift"?"RETENTION_LATEST_IDENTITY_UNVERIFIED_DEFERRED":"RETENTION_HISTORY_UNAVAILABLE_DEFERRED");
+  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("primary-fids-expiry-no-provider.yml")));
+  assert.equal(result.lanes.find(x=>x.lane==="T24").status,"ACK_NOT_COLLECTION_PROOF");
+ }
+});
+test("previous retention hard-deadline HOLD is not falsified or replayed; distinct due-only wake remains independently admitted",async()=>{
+ const f=fixture(),fetcher=async(url,init)=>{
+  if(init.method==="GET"&&url.includes("primary-fids-expiry-no-provider.yml/runs?branch=main&per_page=1"))
+   return Response.json({total_count:1,workflow_runs:[{
+    id:101,path:".github/workflows/phase5-primary-fids-expiry-no-provider.yml",
+    head_sha:target,head_branch:"main",status:"completed",conclusion:"failure",
+    created_at:new Date(clock-12*60000).toISOString()}]});
+  return f.fetcher(url,init);
+ };
+ const out=await independentWake(env,{fetcher,now:()=>clock});
+ assert.equal(out.lanes.find(x=>x.lane==="PRIMARY_RETENTION").status,"ACK_NOT_COLLECTION_PROOF");
+ assert.equal(out.paidAuthorityGranted,false);
+ const p=f.calls.filter(x=>x.method==="POST"&&x.url.includes("primary-fids-expiry-no-provider.yml"));
+ assert.equal(p.length,1);
 });

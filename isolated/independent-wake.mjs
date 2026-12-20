@@ -17,6 +17,13 @@ export const routes=Object.freeze([
  ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
  ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
  ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
+ // Reuse the existing 15-minute primary due-only deletion workflow as a
+ // separate retention lane on the existing 10-minute external wake. This
+ // doesn't create a scheduler or bypass its independent owner review: the
+ // target workflow itself enforces the exact main SHA, prior roles, backstop
+ // enable, retention policy, idempotent due-only SQL and immutable STOP.
+ // The relay does not receive any DB, provider or production credential.
+ ["PRIMARY_RETENTION","phase5-primary-fids-expiry-no-provider.yml",{confirm:"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION"}],
  // The target owns both signed nonpaid and armed admission; this wake asserts neither.
  ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"RUN_CURRENT_SIGNED_EARLY_DRAW_NO_PROVIDER"}],
  ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
@@ -80,6 +87,31 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   try{
    const blocked=await busy(r);
    if(blocked)return {lane:r.lane,status:blocked};
+   if(r.lane==="PRIMARY_RETENTION"){
+    // A recent native sweep is already a new retention intent: avoid a
+    // redundant queue while keeping the bounded due-only backstop
+    // independent of SOURCE/PRE/POST and previous GitHub cron failures.
+    // A prior failed job may still have COMMITTED deletion. No assumption
+    // about physical deletion or deadline success is made from its status.
+    // The next distinct due-only scope is safe because the native target
+    // protects exact 16.0 actor and retention admission, not a replay of
+    // SOURCE or POST requests. Missing metadata is local fail closed.
+    try{
+     const latest=await request("/actions/workflows/"+r.workflow+"/runs?branch=main&per_page=1");
+     if(!latest.ok)throw Error("RETENTION_LATEST_GET");
+     const d=await latest.json();
+     if(!Number.isSafeInteger(d.total_count)||d.total_count<0||!Array.isArray(d.workflow_runs)||
+        d.workflow_runs.length!==Math.min(1,d.total_count))throw Error("RETENTION_LATEST_SHAPE");
+     if(d.workflow_runs.length){
+      const x=d.workflow_runs[0],age=now()-Date.parse(x.created_at);
+      if(x.head_sha!==a.targetSha||x.head_branch!=="main"||
+         x.path!==".github/workflows/"+r.workflow||!Number.isFinite(age)||age<0)
+       return {lane:r.lane,status:"RETENTION_LATEST_IDENTITY_UNVERIFIED_DEFERRED"};
+      if(x.status!=="completed")return {lane:r.lane,status:"RETENTION_LATEST_ACTIVE_DEFERRED"};
+      if(age<10*60000)return {lane:r.lane,status:"RETENTION_RECENT_EXISTING_RUN_DEFERRED"};
+     }
+    }catch{return {lane:r.lane,status:"RETENTION_HISTORY_UNAVAILABLE_DEFERRED"};}
+   }
    if(r.lane==="CONTROLLER_HEARTBEAT"){
     try{
      const query=new URLSearchParams({branch:"main",created:">="+controllerHeartbeatSlot(start),per_page:"1"});
@@ -92,7 +124,10 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
    }
    if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
    if(r.lane==="CONTROLLER_HEARTBEAT" && controllerHeartbeatSlot(now())!==controllerHeartbeatSlot(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
-   const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",{ref:"main",return_run_details:true,inputs:r.inputs});
+   const selectedInputs=r.lane==="PRIMARY_RETENTION"?
+    {...r.inputs,approved_main_sha:a.targetSha}:r.inputs;
+   const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",
+    {ref:"main",return_run_details:true,inputs:selectedInputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
    const j=await res.json(),n=j.workflow_run_id;
    if(!id(n)||j.run_url!==root+"/actions/runs/"+n||j.html_url!=="https://github.com/"+TARGET+"/actions/runs/"+n)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED"};
