@@ -87,7 +87,9 @@ function ownerMainPin(){
   const x=execFileSync("gh",["api","repos/"+RELAY+"/git/ref/heads/main","--jq",".object.sha"],{
    encoding:"utf8",timeout:15000,maxBuffer:2048,
    env:{PATH:process.env.PATH,HOME:process.env.HOME,GH_PROMPT_DISABLED:"1",
-    ...(process.env.GH_TOKEN?{GH_TOKEN:process.env.GH_TOKEN}:{})},
+    ...(process.env.GH_TOKEN?{GH_TOKEN:process.env.GH_TOKEN}:{}),
+    ...(process.env.GH_CONFIG_DIR?{GH_CONFIG_DIR:process.env.GH_CONFIG_DIR}:{}),
+    ...(process.env.XDG_CONFIG_HOME?{XDG_CONFIG_HOME:process.env.XDG_CONFIG_HOME}:{})},
    stdio:["ignore","pipe","ignore"]}).trim();
   return x;
  }catch{hold("GITHUB_REF_READ_UNAVAILABLE")}
