@@ -150,3 +150,29 @@ test("heartbeat is deferred when the original slot expires during earlier routes
  assert.equal(out.lanes.find(x=>x.lane==="CONTROLLER_HEARTBEAT").status,"CADENCE_EXPIRED_DEFERRED");
  assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
 });
+
+test("target authorization and GitHub GET failures are not misreported as branch drift",async()=>{
+ const cases=[
+  [401,"TARGET_REF_AUTH_OR_SCOPE"],
+  [403,"TARGET_REF_AUTH_OR_SCOPE"],
+  [404,"TARGET_REF_INACCESSIBLE_404"],
+  [429,"TARGET_REF_HTTP_UNAVAILABLE"],
+  [500,"TARGET_REF_HTTP_UNAVAILABLE"]
+ ];
+ for(const [code,reason] of cases){
+  const calls=[];
+  const fetcher=async(url,init)=>{calls.push({url,method:init.method});return Response.json({redacted:"do-not-print"},{status:code});};
+  await assert.rejects(independentWake(env,{fetcher,now:()=>clock}),new RegExp(reason));
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].method,"GET");
+  assert(calls[0].url.endsWith("/git/ref/heads/main"));
+ }
+});
+test("unreadable, malformed or unavailable authenticated GitHub ref never dispatches",async()=>{
+ for(const res of [async()=>{throw Error("private-token-marker")},async()=>Response.json({object:{} }),async()=>new Response("{",{status:200}),async()=>Response.json({object:{sha:"not-a-sha"}})]){
+  let calls=0;
+  const fetcher=async(url,init)=>{calls++;assert.equal(init.method,"GET");return res()};
+  await assert.rejects(independentWake(env,{fetcher,now:()=>clock}),/TARGET_REF_(FETCH_UNAVAILABLE|RESPONSE_INVALID)/);
+  assert.equal(calls,1);
+ }
+});

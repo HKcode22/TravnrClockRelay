@@ -51,8 +51,19 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  const request=(path,method="GET",body)=>fetcher(root+path,{method,headers:{...headers,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:"error",signal:AbortSignal.timeout(10000)});
  // Only immutable main identity is global. No run counts, history sweeps,
  // predecessor artifacts, or other route's conclusion can block a wake.
- const pin=await request("/git/ref/heads/main");
- if(!pin.ok||(await pin.json()).object?.sha!==a.targetSha)hold("TARGET_MAIN_DRIFT");
+ // An HTTP 401/403/404 or malformed response is NOT proof of target
+ // ref drift. Classify only the safe failure family, never print bodies,
+ // headers, token material, or substitute unauthenticated fallback reads.
+ let pin;
+ try{pin=await request("/git/ref/heads/main")}
+ catch{hold("TARGET_REF_FETCH_UNAVAILABLE")}
+ if(pin.status===401||pin.status===403)hold("TARGET_REF_AUTH_OR_SCOPE");
+ if(pin.status===404)hold("TARGET_REF_INACCESSIBLE_404");
+ if(!pin.ok)hold("TARGET_REF_HTTP_UNAVAILABLE");
+ let pinned;
+ try{pinned=await pin.json()}catch{hold("TARGET_REF_RESPONSE_INVALID")}
+ if(!sha(pinned?.object?.sha))hold("TARGET_REF_RESPONSE_INVALID");
+ if(pinned.object.sha!==a.targetSha)hold("TARGET_MAIN_DRIFT");
  const utc=new Date(start);
  const out=[];
  // Active-only observation, not historical completeness. Do not compare a
