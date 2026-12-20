@@ -205,24 +205,24 @@ test("direct read-only verify proves actual step while paid direct job is skippe
  await assert.rejects(observeTargetStep({...q,directVerify:false,directTick:true},n,get),/TARGET_RUN_IDENTITY/);
 });
 
-test("new independent wake audit accepts six real route ACKs without certifying collection",()=>{
+test("new independent wake audit verifies mandatory due-only retention lane, without certifying deletion",()=>{
  const a=mk(),targetPin="a".repeat(40),q={...c,lane:"ROLLING_ROOT",independentWake:true,targetPin},
  run={...a.run,display_title:"TRAVNR EXTERNAL CLOCK ROLLING_ROOT"};
  const j={...a.jobs.jobs[0],name:"independent-wake",steps:[{name:"Wake each independent reviewed worker route once",status:"completed",conclusion:"success"}]};
  const jobs={total_count:4,jobs:[j,...["offline-tests","target-forward","independent-pulse"].map((name,i)=>({...j,id:j.id+i+1,name,conclusion:"skipped",steps:[]}))]};
- const receipt={status:"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF",relayRunId:101,targetSha:targetPin,providerCalls:0,databaseWrites:0,paidAuthorityGranted:false,lanes:["SOURCE_POST","PRE_ENROLLMENT","T24","LATER_PRE","DAILY_PREPARE","PRE_RECOVERY"].map((lane,i)=>({lane,status:"ACK_NOT_COLLECTION_PROOF",runId:200+i}))};
+ const receipt={status:"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF",relayRunId:101,targetSha:targetPin,providerCalls:0,databaseWrites:0,paidAuthorityGranted:false,lanes:["SOURCE_POST","PRE_ENROLLMENT","T24","LATER_PRE","DAILY_PREPARE","PRE_RECOVERY","PRIMARY_RETENTION"].map((lane,i)=>({lane,status:"ACK_NOT_COLLECTION_PROOF",runId:200+i}))};
  const v=(x=receipt,k=jobs)=>verifyReceipt(q,a.r,101,run,k,JSON.stringify(x));
- const out=v();assert.equal(out.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");assert.equal(out.independentAcknowledgedLanes,6);assert.equal(out.targetCollectionVerified,false);
+ const out=v();assert.equal(out.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");assert.equal(out.independentAcknowledgedLanes,7);assert.equal(out.targetCollectionVerified,false);
  assert.equal(v({...receipt,lanes:[{lane:"SOURCE_POST",status:"ACTIVE_DEFERRED"},...receipt.lanes.slice(1)]}).independentActiveDeferredLanes,1);
  assert.equal(v({...receipt,lanes:[{lane:"SOURCE_POST",status:"ACK_UNKNOWN_OR_REFUSED"},...receipt.lanes.slice(1)]}).status,"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED");
  for(const bad of [{targetSha:"b".repeat(40)},{providerCalls:1},{paidAuthorityGranted:true},{lanes:receipt.lanes.slice(1)},{lanes:[{...receipt.lanes[0],runId:201},...receipt.lanes.slice(1)]}])assert.throws(()=>v({...receipt,...bad}),/INDEPENDENT_WAKE_/);
  // Actual Dec4 wake shape includes the independently scheduled heartbeat.
- const hb={lane:"CONTROLLER_HEARTBEAT",status:"ACK_NOT_COLLECTION_PROOF",runId:206};
- const draw={lane:"EARLY_DRAW",status:"ACK_NOT_COLLECTION_PROOF",runId:207};
+ const hb={lane:"CONTROLLER_HEARTBEAT",status:"ACK_NOT_COLLECTION_PROOF",runId:207};
+ const draw={lane:"EARLY_DRAW",status:"ACK_NOT_COLLECTION_PROOF",runId:208};
  for(const optional of [[hb],[draw],[hb,draw]]){
   const got=v({...receipt,lanes:[...receipt.lanes,...optional]});
   assert.equal(got.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
-  assert.equal(got.independentAcknowledgedLanes,6+optional.length);
+  assert.equal(got.independentAcknowledgedLanes,7+optional.length);
   assert.equal(got.targetCollectionVerified,false);
  }
  for(const status of ["RECENT_RUN_DEFERRED","CADENCE_EXPIRED_DEFERRED","RECENT_READ_UNAVAILABLE_DEFERRED"]){
@@ -230,7 +230,7 @@ test("new independent wake audit accepts six real route ACKs without certifying 
   const review=status==="RECENT_READ_UNAVAILABLE_DEFERRED";
   assert.equal(got.status,review?"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED":"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
   assert.deepEqual(got.independentReviewLanes,review?["CONTROLLER_HEARTBEAT"]:[]);
-  assert.equal(got.independentAcknowledgedLanes,6);
+  assert.equal(got.independentAcknowledgedLanes,7);
   assert.equal(got.targetCollectionVerified,false);
   assert.throws(()=>v({...receipt,lanes:[{lane:"SOURCE_POST",status},...receipt.lanes.slice(1)]}),/INDEPENDENT_WAKE_LANE_STATUS/);
  }
@@ -238,6 +238,20 @@ test("new independent wake audit accepts six real route ACKs without certifying 
   assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,extra]}),/INDEPENDENT_WAKE_/);
  assert.throws(()=>v({...receipt,lanes:[...receipt.lanes,hb,hb]}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
  assert.throws(()=>v(receipt,{...jobs,jobs:[{...j,steps:[]},...jobs.jobs.slice(1)]}),/INDEPENDENT_WAKE_JOB_SCOPE/);
+ const omitted={...receipt,lanes:receipt.lanes.filter(x=>x.lane!=="PRIMARY_RETENTION")};
+ assert.throws(()=>v(omitted),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
+ for(const [status,review] of [
+  ["RETENTION_LATEST_ACTIVE_DEFERRED",false],
+  ["RETENTION_RECENT_EXISTING_RUN_DEFERRED",false],
+  ["RETENTION_LATEST_IDENTITY_UNVERIFIED_DEFERRED",true],
+  ["RETENTION_HISTORY_UNAVAILABLE_DEFERRED",true]
+ ]){
+  const lanes=receipt.lanes.map(x=>x.lane==="PRIMARY_RETENTION"?{lane:x.lane,status}:x);
+  const got=v({...receipt,lanes});
+  assert.equal(got.status,review?"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED":"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
+  assert.deepEqual(got.independentReviewLanes,review?["PRIMARY_RETENTION"]:[]);
+  assert.throws(()=>v({...receipt,lanes:[{lane:"SOURCE_POST",status},...receipt.lanes.slice(1)]}),/INDEPENDENT_WAKE_LANE_STATUS/);
+ }
 });
 
 test("an armed independent pair cannot report a primary-only audit as complete",()=>{
