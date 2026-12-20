@@ -105,6 +105,7 @@ async function main(){
  if(!["--inspect","--execute"].includes(mode)||process.argv.length!==3)hold("USAGE_INSPECT_OR_EXECUTE");
  if(e.GITHUB_ACTIONS==="true"||e.DATABASE_URL||e.V39_DATABASE_RUNTIME_URL||e.AERODATABOX_API_KEY||
   e.RAPIDAPI_KEY||e.AERODATABOX_WEBHOOK_SECRET||e.TRAVNR_TARGET_ACTIONS_TOKEN||
+  e.NODE_TLS_REJECT_UNAUTHORIZED==="0"||
   e.NODE_TLS_REJECT_UNAUTHORIZED==="0")hold("PRODUCTION_CREDENTIALS_FORBIDDEN");
  const key=e.TRAVNR_CRON_ACCOUNT_KEY,token=e.TRAVNR_CRON_RELAY_TOKEN;
  if(!tokenShape(token)||typeof key!=="string"||key.length<16)hold("OWNER_CREDENTIALS_REQUIRED");
