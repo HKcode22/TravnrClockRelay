@@ -7,6 +7,10 @@
  * are new scheduler intents, not reruns; target durable admission owns dedup.
  */
 const TARGET="HKcode22/ReplitTranvr", RELAY="HKcode22/TravnrClockRelay";
+const UV022_REF="phase6b/uv022-clean-restart";
+const UV022_WORKFLOW="phase6-autonomous-gh-controller-heartbeat-no-provider.yml";
+const uv022Route=Object.freeze({lane:"UV022_BRANCH",workflow:UV022_WORKFLOW,
+  branch:UV022_REF,inputs:Object.freeze({confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER"})});
 const root="https://api.github.com/repos/"+TARGET;
 const sha=x=>/^[a-f0-9]{40}$/.test(x??"");
 const hold=x=>{throw Error("HOLD_INDEPENDENT_WAKE_"+x);};
@@ -48,12 +52,18 @@ export function admitIndependentWake(e,clock){
   e.TRAVNR_RELAY_ROLLING_ROUTE!=="INDEPENDENT_WAKE"||e.TRAVNR_RELAY_ROLLING_ENABLED!=="1"||
   e.TRAVNR_TARGET_FORWARD_ENV_READY!=="1"||
   !sha(e.TRAVNR_APPROVED_TARGET_MAIN_SHA)||e.TRAVNR_APPROVED_TARGET_MAIN_SHA===e.GITHUB_SHA||
+  !["0","1",undefined,""].includes(e.TRAVNR_UV022_CUTOVER_ENABLED)||
+  (e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&
+   (!sha(e.TRAVNR_UV022_APPROVED_BRANCH_SHA)||
+    e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED!=="1"||
+    e.TRAVNR_UV022_APPROVED_BRANCH_SHA===e.GITHUB_SHA))||
   !Number.isFinite(from)||!Number.isFinite(until)||new Date(from).toISOString()!==e.TRAVNR_ROLLING_POLICY_FROM_UTC||
   new Date(until).toISOString()!==e.TRAVNR_ROLLING_POLICY_UNTIL_UTC||clock<from||clock>=until||until-from>60*86400000||
   typeof e.TRAVNR_TARGET_ACTIONS_TOKEN!=="string"||e.TRAVNR_TARGET_ACTIONS_TOKEN.length<16||
   ["DATABASE_URL","AERODATABOX_API_KEY","AERODATABOX_WEBHOOK_SECRET","RAPIDAPI_KEY","V39_P5_SOURCE_DATABASE_URL","P5_V39_PRE_DATABASE_URL"].some(k=>e[k])||
   e.NODE_TLS_REJECT_UNAUTHORIZED==="0")hold("SCOPE");
- return {targetSha:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,until};
+ return {targetSha:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,until,
+  uv022Sha:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"?e.TRAVNR_UV022_APPROVED_BRANCH_SHA:null};
 }
 export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}={}){
  const start=now(),a=admitIndependentWake(e,start),deadline=Math.min(start+120000,a.until);
@@ -72,7 +82,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  const activeStates=["queued","in_progress","waiting","requested","pending"];
  async function busy(r){
   const reads=await Promise.allSettled(activeStates.map(async status=>{
-   const x=await request("/actions/workflows/"+r.workflow+"/runs?branch=main&status="+status+"&per_page=1");
+   const x=await request("/actions/workflows/"+r.workflow+"/runs?branch="+encodeURIComponent(r.branch??"main")+"&status="+status+"&per_page=1");
    if(!x.ok)throw Error("ACTIVE_READ");
    const j=await x.json();
    if(!Number.isSafeInteger(j.total_count)||j.total_count<0||!Array.isArray(j.workflow_runs))throw Error("ACTIVE_SHAPE");
@@ -81,7 +91,13 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   if(reads.some(x=>x.status==="fulfilled"&&x.value))return "ACTIVE_DEFERRED";
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
  }
- const selected=routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
+ // Atomic routing discipline at the relay: exactly ONE SOURCE/PRE owner.
+ // In deliberate UV022 mode, legacy main paid/PRE/cycle routes are not
+ // dispatched. The original independent main PRIMARY_RETENTION continues.
+ // This is not proof other main schedulers have been disabled; the
+ // owner-side cutover checks them separately before setting the mode.
+ const selected=a.uv022Sha?[uv022Route,routes.find(r=>r.lane==="PRIMARY_RETENTION")]:
+ routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
  // The slowest lane no longer serializes all distinct workflows.
@@ -89,6 +105,16 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  async function wakeRoute(r){
   if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
   try{
+   if(r.lane==="UV022_BRANCH"){
+    // Route-local current SHA pin: an unapproved branch never causes a
+    // POST; retention on pinned main still proceeds in parallel.
+    let current;
+    try{
+     const response=await request("/git/ref/heads/"+UV022_REF);
+     current=response.ok?(await response.json())?.object?.sha:null;
+    }catch{current=null}
+    if(current!==a.uv022Sha)return {lane:r.lane,status:"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED"};
+   }
    const blocked=await busy(r);
    if(blocked)return {lane:r.lane,status:blocked};
    if(r.lane==="PRIMARY_RETENTION"){
@@ -131,7 +157,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
    const selectedInputs=r.lane==="PRIMARY_RETENTION"?
     {...r.inputs,approved_main_sha:a.targetSha}:r.inputs;
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",
-    {ref:"main",return_run_details:true,inputs:selectedInputs});
+    {ref:r.branch??"main",return_run_details:true,inputs:selectedInputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
    const j=await res.json(),n=j.workflow_run_id;
    if(!id(n)||j.run_url!==root+"/actions/runs/"+n||j.html_url!=="https://github.com/"+TARGET+"/actions/runs/"+n)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED"};
