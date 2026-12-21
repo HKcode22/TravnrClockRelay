@@ -77,7 +77,7 @@ test("active count mismatch is local; an unavailable active read defers only its
  assert.equal(f.calls.filter(x=>x.method==="POST").length,6);
 });
 
-test("slow first route cannot serialize its paired independent lane; concurrency stays bounded",async()=>{
+test("retention is dispatched independently even if concurrent SOURCE/POST hangs; later peers remain bounded",async()=>{
  const f=fixture();let release,paired;const gate=new Promise(r=>release=r),seen=new Promise(r=>paired=r);
  const fetcher=async(url,init)=>{
   if(init.method==="GET"&&url.includes("/"+routes[0].workflow+"/runs"))await gate;
@@ -85,8 +85,12 @@ test("slow first route cannot serialize its paired independent lane; concurrency
   if(init.method==="POST"&&url.endsWith("/"+routes[1].workflow+"/dispatches"))paired();
   return response;
  };
+ assert.equal(routes[0].lane,"SOURCE_POST");
+ assert.equal(routes[1].lane,"PRIMARY_RETENTION");
  const pending=independentWake(env,{fetcher,now:()=>clock});
  await seen;
+ assert(f.calls.some(x=>x.method==="POST"&&x.url.endsWith("/phase5-primary-fids-expiry-no-provider.yml/dispatches")),
+  "due-only retention ACK must not wait for blocked SOURCE/POST read");
  assert(!f.calls.some(x=>x.url.includes("/"+routes[2].workflow+"/")));
  release();
  const result=await pending;

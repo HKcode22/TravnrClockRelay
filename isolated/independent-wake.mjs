@@ -12,11 +12,9 @@ const sha=x=>/^[a-f0-9]{40}$/.test(x??"");
 const hold=x=>{throw Error("HOLD_INDEPENDENT_WAKE_"+x);};
 export const routes=Object.freeze([
  ["SOURCE_POST","phase5-source-upcoming-queue-main-scheduled-readonly.yml",{confirm:"RUN_CURRENT_SIGNED_SOURCE_POST_CYCLE"}],
- ["PRE_ENROLLMENT","phase6-private-later-enrollment.yml",{confirm:"ENROLL_DUE_CURRENT_SIGNED_PRE_CYCLE_NO_PROVIDER",run_days:""}],
- ["T24","phase5-cd-github-one-queued-t24-witness-main-manual.yml",{confirm:"RUN_CURRENT_SIGNED_T24_WITH_WITNESS_NO_PROVIDER",frozen_roster:""}],
- ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
- ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
- ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
+ // Retention is in the FIRST bounded two-lane group alongside SOURCE/POST:
+ // an unrelated slow PRE/witness worker must never consume the 120s
+ // wake deadline before we can run a lawful due-only expiry backstop.
  // Reuse the existing 15-minute primary due-only deletion workflow as a
  // separate retention lane on the existing 10-minute external wake. This
  // doesn't create a scheduler or bypass its independent owner review: the
@@ -24,6 +22,11 @@ export const routes=Object.freeze([
  // enable, retention policy, idempotent due-only SQL and immutable STOP.
  // The relay does not receive any DB, provider or production credential.
  ["PRIMARY_RETENTION","phase5-primary-fids-expiry-no-provider.yml",{confirm:"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION"}],
+ ["PRE_ENROLLMENT","phase6-private-later-enrollment.yml",{confirm:"ENROLL_DUE_CURRENT_SIGNED_PRE_CYCLE_NO_PROVIDER",run_days:""}],
+ ["T24","phase5-cd-github-one-queued-t24-witness-main-manual.yml",{confirm:"RUN_CURRENT_SIGNED_T24_WITH_WITNESS_NO_PROVIDER",frozen_roster:""}],
+ ["LATER_PRE","phase5-cd-github-bounded-pre-tick.yml",{private_transport:"PRIVATE_CURRENT_SCHEDULE",current_dispatch_confirm:"RUN_CURRENT_SIGNED_PRE_TICK_NO_PROVIDER"}],
+ ["DAILY_PREPARE","phase6-nonpaid-source-day-prepare-publish.yml",{confirm:"PREPARE_PUBLISH_NEXT_DUE_SIGNED_SOURCE_DAY_NO_PROVIDER",run_day_index:""}],
+ ["PRE_RECOVERY","phase5-cd-github-existing-queue-lease-watchdog.yml",{confirm:"REAP_EXISTING_CD_LEASES_ONLY_NO_REPLAY_NO_PROVIDER"}],
  // The target owns both signed nonpaid and armed admission; this wake asserts neither.
  ["EARLY_DRAW","phase5-six-slot-approved-early-four-airport-draw.yml",{confirm:"RUN_CURRENT_SIGNED_EARLY_DRAW_NO_PROVIDER"}],
  ["CONTROLLER_HEARTBEAT","phase6-autonomous-gh-controller-heartbeat-no-provider.yml",{confirm:"READONLY_GITHUB_CONTROLLER_HEALTH_NO_PROVIDER_NO_GO"}]
@@ -81,7 +84,8 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  const selected=routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
- // The slowest lane no longer serializes all seven distinct workflows.
+ // The slowest lane no longer serializes all distinct workflows.
+ // PRIMARY_RETENTION is always in group zero, never queued behind peers.
  async function wakeRoute(r){
   if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
   try{
