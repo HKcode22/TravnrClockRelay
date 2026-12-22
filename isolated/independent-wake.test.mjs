@@ -218,3 +218,68 @@ test("previous retention hard-deadline HOLD is not falsified or replayed; distin
  const p=f.calls.filter(x=>x.method==="POST"&&x.url.includes("primary-fids-expiry-no-provider.yml"));
  assert.equal(p.length,1);
 });
+
+
+test("UV022 cutover mode dispatches ONLY one branch one-wake plus pinned main retention",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",
+  TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),
+  TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"};
+ const calls=[],base=fixture(),fetcher=async(url,init)=>{
+  calls.push({url,method:init.method,body:init.body});
+  if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))
+   return Response.json({object:{sha:"b".repeat(40)}});
+  if(url.includes("branch=phase6b%2Fuv022-clean-restart")){
+   assert.equal(init.method,"GET");return Response.json({total_count:0,workflow_runs:[]});
+  }
+  if(init.method==="POST"&&url.includes("phase6-autonomous-gh-controller-heartbeat-no-provider.yml/dispatches")){
+   assert.deepEqual(JSON.parse(init.body),{ref:"phase6b/uv022-clean-restart",return_run_details:true,
+    inputs:{confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER"}});
+   return Response.json({workflow_run_id:567890,
+    run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
+    html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});
+  }
+  return base.fetcher(url,init);
+ };
+ const out=await independentWake(e,{fetcher,now:()=>clock});
+ assert.deepEqual(out.lanes.map(x=>x.lane),["UV022_BRANCH","PRIMARY_RETENTION"]);
+ assert.deepEqual(out.lanes.map(x=>x.status),["ACK_NOT_COLLECTION_PROOF","ACK_NOT_COLLECTION_PROOF"]);
+ assert.equal(calls.filter(x=>x.method==="POST").length,2);
+ assert.equal(out.providerCalls,0);assert.equal(out.paidAuthorityGranted,false);
+ assert(!calls.some(x=>x.method==="POST"&&/phase5-source-upcoming|bounded-pre-tick|six-slot-approved|source-day-prepare/.test(x.url)));
+});
+test("UV022 branch drift defers only itself; unchanged independent retention continues",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",
+ TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"};
+ const base=fixture(),calls=[];
+ const fetcher=async(url,init)=>{
+  calls.push({url,method:init.method});
+  if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))
+   return Response.json({object:{sha:"0".repeat(40)}});
+  return base.fetcher(url,init);
+ };
+ const out=await independentWake(e,{fetcher,now:()=>clock});
+ assert.equal(out.lanes[0].status,"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED");
+ assert.equal(out.lanes[1].status,"ACK_NOT_COLLECTION_PROOF");
+ assert(!calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+});
+test("UV022 enabled requires exact approved 40-digit branch SHA and owner legacy-route pause evidence",async()=>{
+ for(const bad of [
+  {TRAVNR_UV022_CUTOVER_ENABLED:"1"},
+  {TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"not-sha",TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"},
+  {TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40)},
+  {TRAVNR_UV022_CUTOVER_ENABLED:"oops"},
+  {TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:relay,TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"}
+ ]){
+  const e={...env,...bad},f=fixture();
+  await assert.rejects(independentWake(e,{fetcher:f.fetcher,now:()=>clock}),/SCOPE/);
+  assert.equal(f.calls.length,0);
+ }
+});
+test("UV022 disabled remains byte-for-byte original main route set and retention",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"0",
+  TRAVNR_UV022_APPROVED_BRANCH_SHA:"x",TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"0"};
+ const f=fixture(),r=await independentWake(e,{fetcher:f.fetcher,now:()=>clock});
+ assert.equal(r.lanes.length,8);
+ assert(!r.lanes.some(z=>z.lane==="UV022_BRANCH"));
+ assert.equal(f.calls.length,50);
+});
