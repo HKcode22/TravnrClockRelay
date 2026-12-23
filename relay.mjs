@@ -275,22 +275,27 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
   // Any prior failed relay attempt in this owner-reviewed mode quarantines
   // uncertain POSTs indefinitely until mode is independently reconciled.
   // The date-filtered total_count is sufficient even if results paginate.
+  // GitHub caps a filtered run listing at 1000 records. Preserve the
+  // original commissioning boundary and enumerate every page within the
+  // existing 40-read/180-second budget. A truncated or moving census never
+  // authorizes a POST. Other-lane rows are ignored only after identity checks.
+  const historyIds=new Set();
   for(const conclusion of ["failure","cancelled","timed_out","action_required","stale"]){
-   const p=await get(RELAY,"/actions/workflows/"+SELF+"/runs?branch=main&event=workflow_dispatch&status="+conclusion+"&per_page="+(multi?100:1)+"&created="+encodeURIComponent(">="+iso(since)));
-   if(!Number.isSafeInteger(p?.total_count)||p.total_count<0||!Array.isArray(p.workflow_runs)||
-      p.workflow_runs.length!==Math.min(multi?100:1,p.total_count))HOLD("PRIOR_RELAY_HISTORY");
-   if(!multi&&p.total_count>0)return result("QUARANTINED_PRIOR_RELAY_RUN_REVIEW",clock);
-   if(multi){
-    if(p.total_count>100)HOLD("PRIOR_RELAY_HISTORY");
+   const q="/actions/workflows/"+SELF+"/runs?branch=main&event=workflow_dispatch&status="+conclusion+"&per_page="+(multi?100:1)+"&created="+encodeURIComponent(">="+iso(since));
+   let expected=null,observed=0;
+   for(let page=1;page<=10;page++){
+    const p=await get(RELAY,q+(page===1?"":"&page="+page));
+    if(!Number.isSafeInteger(p?.total_count)||p.total_count<0||!Array.isArray(p.workflow_runs)||
+       p.workflow_runs.length!==Math.min(multi?100:1,Math.max(0,p.total_count-observed)))HOLD("PRIOR_RELAY_HISTORY");
+    if(!multi){if(p.total_count>0)return result("QUARANTINED_PRIOR_RELAY_RUN_REVIEW",clock);break;}
+    if(p.total_count>1000||expected!==null&&p.total_count!==expected)HOLD("PRIOR_RELAY_HISTORY");
+    expected=p.total_count;
     for(const row of p.workflow_runs){
      const other=exact(row,SELF,RELAY);
-     if(other.status!=="completed"||other.conclusion!==conclusion||
-        Date.parse(other.created_at)<Math.floor(since/1000)*1000)HOLD("PRIOR_RELAY_HISTORY");
-     // Known other-lane failures do not couple the two recovery paths.
-     // For this lane, only exact current-code job metadata proving the
-     // *sole* target-capable step was skipped can remove quarantine.
-     // Any started/ambiguous step, old code, missing job or unknown title
-     // stays quarantined. No assumption from a failed workflow status.
+     if(other.event!=="workflow_dispatch"||other.status!=="completed"||other.conclusion!==conclusion||
+        Date.parse(other.created_at)<Math.floor(since/1000)*1000||
+        Date.parse(other.created_at)>start||historyIds.has(other.id))HOLD("PRIOR_RELAY_HISTORY");
+     historyIds.add(other.id);observed++;
      if(!MULTI_LANES.some(l=>other.display_title===laneTitle(l)))
       return result("QUARANTINED_PRIOR_RELAY_RUN_REVIEW",clock);
      if(other.display_title===laneTitle(lane)){
@@ -300,8 +305,12 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
       emit({status:"PRIOR_RELAY_FAILURE_EXACT_TARGET_STEP_SKIPPED_NO_POST",priorRelayRunId:other.id,mode});
      }
     }
+    if(observed===expected)break;
+    if(page===10)HOLD("PRIOR_RELAY_HISTORY");
    }
+   if(multi&&observed!==expected)HOLD("PRIOR_RELAY_HISTORY");
   }
+  if(multi)emit({status:"PRIOR_RELAY_HISTORY_COMPLETE_NO_UNRECONCILED_SAME_LANE",mode,reviewedFailureRows:historyIds.size,relayDispatches:0});
 
   const rollingRoute=env.TRAVNR_RELAY_ROLLING_ROUTE||"DURABLE_ROOT";
 
