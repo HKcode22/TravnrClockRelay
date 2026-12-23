@@ -50,10 +50,14 @@ export function controllerHeartbeatSlot(clock){
  if(minute<7)slot-=30*60000;
  return clock>=slot+5*60000&&clock<slot+30*60000?new Date(slot).toISOString().replace(".000Z","Z"):null;
 }
+export const nativePrimarySchedule="2,12,22,32,42,52 * * * *";
 export function admitIndependentWake(e,clock){
+ const eventAllowed=e.GITHUB_EVENT_NAME==="workflow_dispatch"||
+  (e.GITHUB_EVENT_NAME==="schedule"&&e.TRAVNR_NATIVE_PRIMARY_SCHEDULE===nativePrimarySchedule&&
+   e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED==="1");
  const from=Date.parse(e.TRAVNR_ROLLING_POLICY_FROM_UTC),until=Date.parse(e.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
  if(e.GITHUB_ACTIONS!=="true"||e.GITHUB_REPOSITORY!==RELAY||e.GITHUB_REF!=="refs/heads/main"||
-  e.GITHUB_EVENT_NAME!=="workflow_dispatch"||e.GITHUB_RUN_ATTEMPT!=="1"||!id(Number(e.GITHUB_RUN_ID))||
+  !eventAllowed||e.GITHUB_RUN_ATTEMPT!=="1"||!id(Number(e.GITHUB_RUN_ID))||
   !sha(e.GITHUB_SHA)||e.P6_RELAY_APPROVED_EXECUTABLE_SHA!==e.GITHUB_SHA||
   e.TRAVNR_RELAY_MODE!=="MULTI_LANE"||e.TRAVNR_RELAY_LANE!=="ROLLING_ROOT"||
   e.TRAVNR_RELAY_ROLLING_ROUTE!=="INDEPENDENT_WAKE"||e.TRAVNR_RELAY_ROLLING_ENABLED!=="1"||
