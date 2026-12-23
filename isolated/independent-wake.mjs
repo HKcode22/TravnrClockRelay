@@ -8,9 +8,16 @@
  */
 const TARGET="HKcode22/ReplitTranvr", RELAY="HKcode22/TravnrClockRelay";
 const UV022_REF="phase6b/uv022-clean-restart";
-const UV022_WORKFLOW="phase6-autonomous-gh-controller-heartbeat-no-provider.yml";
+// G04: registered *manual-only* workflow is the sole UV022 branch target.
+// The older autonomous controller has a native default-main schedule and
+// remains disabled; selecting it would make external Cron dispatch SKIP/HOLD.
+// No new clock, provider, paid permission, main schedule or repo is created.
+const UV022_WORKFLOW="phase6-private-transport-two-login-readonly-manual.yml";
 const uv022Route=Object.freeze({lane:"UV022_BRANCH",workflow:UV022_WORKFLOW,
-  branch:UV022_REF,inputs:Object.freeze({confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER"})});
+  branch:UV022_REF,inputs:Object.freeze({
+    confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER",
+    approved_main_sha:"UV022_BRANCH_ONLY_NO_MAIN_APPROVAL"
+  })});
 const root="https://api.github.com/repos/"+TARGET;
 const sha=x=>/^[a-f0-9]{40}$/.test(x??"");
 const hold=x=>{throw Error("HOLD_INDEPENDENT_WAKE_"+x);};
