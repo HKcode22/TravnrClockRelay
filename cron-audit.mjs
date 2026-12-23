@@ -149,7 +149,7 @@ function verifyIndependentWakeReceipt(c,r,n,run,j,jobs,log){
  // The executing route catalog is authoritative; the early draw and heartbeat
  // are selected only on their own cadence. Do not infer the exact selection
  // clock from GitHub job-start metadata, or require an optional lane on every wake.
- const namesAllowed=independentWakeRoutes.map(y=>y.lane);
+ const namesAllowed=c.uv022Cutover===true?["UV022_BRANCH","PRIMARY_RETENTION"]:independentWakeRoutes.map(y=>y.lane);
  const required=namesAllowed.filter(l=>l!=="EARLY_DRAW"&&l!=="CONTROLLER_HEARTBEAT");
  if(x.relayRunId!==n||x.targetSha!==c.targetPin||x.providerCalls!==0||x.databaseWrites!==0||x.paidAuthorityGranted!==false||
     !Array.isArray(x.lanes)||x.lanes.length<required.length||x.lanes.length>namesAllowed.length||
@@ -160,6 +160,7 @@ function verifyIndependentWakeReceipt(c,r,n,run,j,jobs,log){
  const retentionStatuses=["RETENTION_LATEST_ACTIVE_DEFERRED","RETENTION_RECENT_EXISTING_RUN_DEFERRED",
   "RETENTION_LATEST_IDENTITY_UNVERIFIED_DEFERRED","RETENTION_HISTORY_UNAVAILABLE_DEFERRED"];
  if(x.lanes.some(y=>(!statuses.includes(y.status)&&
+     !(y.lane==="UV022_BRANCH"&&c.uv022Cutover===true&&y.status==="UV022_BRANCH_PIN_UNVERIFIED_DEFERRED")&&
      !(y.lane==="CONTROLLER_HEARTBEAT"&&heartbeatStatuses.includes(y.status))&&
      !(y.lane==="PRIMARY_RETENTION"&&retentionStatuses.includes(y.status)))||
     (y.status==="ACK_NOT_COLLECTION_PROOF"? !id(y.runId):y.runId!==undefined)))HOLD("INDEPENDENT_WAKE_LANE_STATUS");
@@ -436,7 +437,9 @@ async function main(){
  const route=e.TRAVNR_RELAY_ROLLING_ROUTE||"DURABLE_ROOT";
  if(!["DURABLE_ROOT","DIRECT_TICK","DIRECT_VERIFY","INDEPENDENT_WAKE"].includes(route))HOLD("AUDIT_ROLLING_ROUTE");
  if(route==="INDEPENDENT_WAKE"&&(!recoveryLayout||!approvedRelayExecutableAtHead(e.P6_RELAY_APPROVED_EXECUTABLE_SHA,e.GITHUB_SHA)))HOLD("AUDIT_INDEPENDENT_EXECUTABLE_PIN");
- const configs=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
+ const cutover=e.TRAVNR_UV022_CUTOVER_ENABLED==="1";
+ if(cutover&&(e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED!=="1"||!sha(e.TRAVNR_UV022_APPROVED_BRANCH_SHA)||route!=="INDEPENDENT_WAKE"))HOLD("AUDIT_UV022_SCOPE");
+ const configs=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true,uv022Cutover:cutover}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
  // Use the already checked-out immutable executable, not a new variable or
  // an unverified historical pin. This lower bound is NOT proof of deployment
  // time; later samples must still pass the existing exact run/job pin checks.

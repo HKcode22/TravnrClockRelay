@@ -357,3 +357,18 @@ test("F034/F041 current audit push admits RECENT and proves approved executable 
  assert.equal(approvedRelayExecutableAtHead(pin,head,()=>{throw Error("drift")}),false);
  assert.equal(approvedRelayExecutableAtHead("bad",head,ok),false);
 });
+
+test("UV022 exact two-lane receipt is attributable without accepting legacy fanout or paid claims",()=>{
+ const a=mk(),targetPin="a".repeat(40),q={...c,lane:"ROLLING_ROOT",independentWake:true,uv022Cutover:true,targetPin},
+ run={...a.run,display_title:"TRAVNR EXTERNAL CLOCK ROLLING_ROOT"};
+ const j={...a.jobs.jobs[0],name:"independent-wake",steps:[{name:"Wake each independent reviewed worker route once",status:"completed",conclusion:"success"}]};
+ const jobs={total_count:4,jobs:[j,...["offline-tests","target-forward","independent-pulse"].map((name,i)=>({...j,id:j.id+i+1,name,conclusion:"skipped",steps:[]}))]};
+ const receipt={status:"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF",relayRunId:101,targetSha:targetPin,providerCalls:0,databaseWrites:0,paidAuthorityGranted:false,lanes:[{lane:"UV022_BRANCH",status:"ACK_NOT_COLLECTION_PROOF",runId:200},{lane:"PRIMARY_RETENTION",status:"RETENTION_RECENT_EXISTING_RUN_DEFERRED"}]};
+ const v=(x=receipt,conf=q)=>verifyReceipt(conf,a.r,101,run,jobs,JSON.stringify(x));
+ const out=v();assert.equal(out.status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");assert.deepEqual(out.independentTargetRunIds,[200]);assert.equal(out.targetCollectionVerified,false);
+ const held=v({...receipt,lanes:[{lane:"UV022_BRANCH",status:"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED"},receipt.lanes[1]]});
+ assert.equal(held.status,"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED");
+ for(const lanes of [[receipt.lanes[0]],[...receipt.lanes,{lane:"SOURCE_POST",status:"ACK_NOT_COLLECTION_PROOF",runId:201}],[receipt.lanes[0],receipt.lanes[0]]])assert.throws(()=>v({...receipt,lanes}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
+ assert.throws(()=>v(receipt,{...q,uv022Cutover:false}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
+ assert.throws(()=>v({...receipt,paidAuthorityGranted:true}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
+});

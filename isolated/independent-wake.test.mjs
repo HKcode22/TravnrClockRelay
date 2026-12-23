@@ -330,3 +330,27 @@ test("G08 native GitHub primary admits only exact UV022 branch-only scope, never
  assert(yaml.includes("github.event_name == 'schedule' && github.event.schedule == '"+nativePrimarySchedule+"'"));
  assert(yaml.includes("if: github.event_name == 'push' || github.event_name == 'pull_request'"));
 });
+
+test("UV022 full retention uses only existing explicit approval and original full workflow; legacy is untouched",async()=>{
+ for(const flag of ["1","0",undefined]){
+  const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_RELAY_FULL_RETENTION_APPROVED:flag};
+  const f=fixture(),writes=[];
+  const fetcher=async(url,init)=>{
+   if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))return Response.json({object:{sha:"b".repeat(40)}});
+   if(init.method==="GET"&&url.includes("branch=phase6b%2Fuv022-clean-restart"))return Response.json({total_count:0,workflow_runs:[]});
+   if(init.method==="POST"){
+    writes.push({url,body:JSON.parse(init.body)});
+    const n=567890+writes.length;
+    return Response.json({workflow_run_id:n,run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/"+n,html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/"+n});
+   }
+   return f.fetcher(url,init);
+  };
+  const out=await independentWake(e,{fetcher,now:()=>clock});
+  assert.deepEqual(out.lanes.map(x=>x.lane),["UV022_BRANCH","PRIMARY_RETENTION"]);
+  assert.equal(writes.length,2);
+  const expiry=writes.find(x=>x.url.includes("phase5-primary-fids-expiry-no-provider.yml"));
+  assert.deepEqual(expiry.body,{ref:"main",return_run_details:true,inputs:{confirm:flag==="1"?"APPLY_REVIEWED_FULL_RETENTION_BACKSTOP_NO_PROVIDER":"APPLY_REVIEWED_PRIMARY_FIDS_BACKSTOP_NO_PRIVATE_MUTATION",approved_main_sha:target}});
+  assert.equal(out.paidAuthorityGranted,false);
+ }
+ assert.throws(()=>admitIndependentWake({...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_RELAY_FULL_RETENTION_APPROVED:"invalid"},clock),/SCOPE/);
+});

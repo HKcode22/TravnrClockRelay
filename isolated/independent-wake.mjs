@@ -67,14 +67,16 @@ export function admitIndependentWake(e,clock){
   (e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&
    (!sha(e.TRAVNR_UV022_APPROVED_BRANCH_SHA)||
     e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED!=="1"||
-    e.TRAVNR_UV022_APPROVED_BRANCH_SHA===e.GITHUB_SHA))||
+    e.TRAVNR_UV022_APPROVED_BRANCH_SHA===e.GITHUB_SHA||
+    ![undefined,"","0","1"].includes(e.TRAVNR_RELAY_FULL_RETENTION_APPROVED)))||
   !Number.isFinite(from)||!Number.isFinite(until)||new Date(from).toISOString()!==e.TRAVNR_ROLLING_POLICY_FROM_UTC||
   new Date(until).toISOString()!==e.TRAVNR_ROLLING_POLICY_UNTIL_UTC||clock<from||clock>=until||until-from>60*86400000||
   typeof e.TRAVNR_TARGET_ACTIONS_TOKEN!=="string"||e.TRAVNR_TARGET_ACTIONS_TOKEN.length<16||
   ["DATABASE_URL","AERODATABOX_API_KEY","AERODATABOX_WEBHOOK_SECRET","RAPIDAPI_KEY","V39_P5_SOURCE_DATABASE_URL","P5_V39_PRE_DATABASE_URL"].some(k=>e[k])||
   e.NODE_TLS_REJECT_UNAUTHORIZED==="0")hold("SCOPE");
  return {targetSha:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,until,
-  uv022Sha:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"?e.TRAVNR_UV022_APPROVED_BRANCH_SHA:null};
+  uv022Sha:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"?e.TRAVNR_UV022_APPROVED_BRANCH_SHA:null,
+  fullRetention:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&e.TRAVNR_RELAY_FULL_RETENTION_APPROVED==="1"};
 }
 export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}={}){
  const start=now(),a=admitIndependentWake(e,start),deadline=Math.min(start+120000,a.until);
@@ -166,7 +168,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
    if(now()>=deadline-11000)return {lane:r.lane,status:"DEFERRED_DEADLINE"};
    if(r.lane==="CONTROLLER_HEARTBEAT" && controllerHeartbeatSlot(now())!==controllerHeartbeatSlot(start))return {lane:r.lane,status:"CADENCE_EXPIRED_DEFERRED"};
    const selectedInputs=r.lane==="PRIMARY_RETENTION"?
-    {...r.inputs,approved_main_sha:a.targetSha}:r.inputs;
+    {...r.inputs,...(a.fullRetention?{confirm:"APPLY_REVIEWED_FULL_RETENTION_BACKSTOP_NO_PROVIDER"}:{}),approved_main_sha:a.targetSha}:r.inputs;
    const res=await request("/actions/workflows/"+r.workflow+"/dispatches","POST",
     {ref:r.branch??"main",return_run_details:true,inputs:selectedInputs});
    if(res.status!==200)return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED",httpStatus:res.status};
