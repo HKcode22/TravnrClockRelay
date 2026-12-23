@@ -231,9 +231,9 @@ test("UV022 cutover mode dispatches ONLY one branch one-wake plus pinned main re
   if(url.includes("branch=phase6b%2Fuv022-clean-restart")){
    assert.equal(init.method,"GET");return Response.json({total_count:0,workflow_runs:[]});
   }
-  if(init.method==="POST"&&url.includes("phase6-autonomous-gh-controller-heartbeat-no-provider.yml/dispatches")){
+  if(init.method==="POST"&&url.includes("phase6-private-transport-two-login-readonly-manual.yml/dispatches")){
    assert.deepEqual(JSON.parse(init.body),{ref:"phase6b/uv022-clean-restart",return_run_details:true,
-    inputs:{confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER"}});
+    inputs:{confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER",approved_main_sha:"UV022_BRANCH_ONLY_NO_MAIN_APPROVAL"}});
    return Response.json({workflow_run_id:567890,
     run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
     html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});
@@ -260,7 +260,7 @@ test("UV022 branch drift defers only itself; unchanged independent retention con
  const out=await independentWake(e,{fetcher,now:()=>clock});
  assert.equal(out.lanes[0].status,"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED");
  assert.equal(out.lanes[1].status,"ACK_NOT_COLLECTION_PROOF");
- assert(!calls.some(x=>x.method==="POST"&&x.url.includes("autonomous-gh-controller-heartbeat")));
+ assert(!calls.some(x=>x.method==="POST"&&x.url.includes("phase6-private-transport-two-login-readonly-manual")));
 });
 test("UV022 enabled requires exact approved 40-digit branch SHA and owner legacy-route pause evidence",async()=>{
  for(const bad of [
@@ -282,4 +282,36 @@ test("UV022 disabled remains byte-for-byte original main route set and retention
  assert.equal(r.lanes.length,8);
  assert(!r.lanes.some(z=>z.lane==="UV022_BRANCH"));
  assert.equal(f.calls.length,50);
+});
+
+test("G04 registered only manual UV022 wake target and inert original-main approval; main scheduled root never dispatched",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",
+  TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),
+  TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"};
+ const calls=[],f=fixture();
+ const fetcher=async(url,init)=>{
+  calls.push({url,method:init.method,body:init.body});
+  if(init.method==="GET"&&url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))
+   return Response.json({object:{sha:"b".repeat(40)}});
+  if(init.method==="GET"&&url.includes("phase6-private-transport-two-login-readonly-manual.yml/runs?"))
+   return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="POST"&&url.endsWith("phase6-private-transport-two-login-readonly-manual.yml/dispatches"))
+   return Response.json({workflow_run_id:567890,
+    run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
+    html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});
+  return f.fetcher(url,init);
+ };
+ const res=await independentWake(e,{fetcher,now:()=>clock});
+ const writes=calls.filter(x=>x.method==="POST");
+ assert.equal(writes.length,2,"only registered UV022 wake and independent existing retention");
+ const branch=writes.find(x=>x.url.includes("phase6-private-transport-two-login-readonly-manual.yml/dispatches"));
+ assert.ok(branch);
+ assert.deepEqual(JSON.parse(branch.body),{
+  ref:"phase6b/uv022-clean-restart",return_run_details:true,
+  inputs:{confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER",
+   approved_main_sha:"UV022_BRANCH_ONLY_NO_MAIN_APPROVAL"}});
+ assert.equal(writes.some(x=>x.url.includes("phase6-autonomous-gh-controller-heartbeat-no-provider.yml")),false);
+ assert.deepEqual(res.lanes.map(x=>x.lane),["UV022_BRANCH","PRIMARY_RETENTION"]);
+ assert(res.lanes.every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
+ assert.equal(res.providerCalls,0);assert.equal(res.databaseWrites,0);assert.equal(res.paidAuthorityGranted,false);
 });
