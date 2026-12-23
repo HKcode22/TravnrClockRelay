@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {controllerHeartbeatSlot,independentWake,routes} from "./independent-wake.mjs";
+import {controllerHeartbeatSlot,independentWake,routes,admitIndependentWake,nativePrimarySchedule} from "./independent-wake.mjs";
+import {readFileSync} from "node:fs";
 const target="9".repeat(40),relay="a".repeat(40),clock=Date.parse("2026-11-25T04:10:00.000Z");
 const env={GITHUB_ACTIONS:"true",GITHUB_REPOSITORY:"HKcode22/TravnrClockRelay",GITHUB_REF:"refs/heads/main",
  GITHUB_EVENT_NAME:"workflow_dispatch",GITHUB_RUN_ATTEMPT:"1",GITHUB_RUN_ID:"12345",GITHUB_SHA:relay,
@@ -314,4 +315,18 @@ test("G04 registered only manual UV022 wake target and inert original-main appro
  assert.deepEqual(res.lanes.map(x=>x.lane),["UV022_BRANCH","PRIMARY_RETENTION"]);
  assert(res.lanes.every(x=>x.status==="ACK_NOT_COLLECTION_PROOF"));
  assert.equal(res.providerCalls,0);assert.equal(res.databaseWrites,0);assert.equal(res.paidAuthorityGranted,false);
+});
+
+
+test("G08 native GitHub primary admits only exact UV022 branch-only scope, never old-main routes or manual replay",()=>{
+ const scheduled={...env,GITHUB_EVENT_NAME:"schedule",TRAVNR_NATIVE_PRIMARY_SCHEDULE:nativePrimarySchedule,
+  TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40)};
+ assert.equal(admitIndependentWake(scheduled,clock).uv022Sha,"b".repeat(40));
+ for(const change of [{TRAVNR_UV022_CUTOVER_ENABLED:"0"},{TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"0"},{TRAVNR_NATIVE_PRIMARY_SCHEDULE:"* * * * *"},{GITHUB_RUN_ATTEMPT:"2"},{P6_RELAY_APPROVED_EXECUTABLE_SHA:target}])
+  assert.throws(()=>admitIndependentWake({...scheduled,...change},clock),/SCOPE/);
+ const yaml=readFileSync(new URL("../.github/workflows/external-clock.yml",import.meta.url),"utf8");
+ assert(yaml.includes("github.event_name == 'schedule' && 'workflow_dispatch' || github.event_name"));
+ assert(yaml.includes("github.event_name == 'schedule' && 'ROLLING_ROOT' || inputs.lane"));
+ assert(yaml.includes("github.event_name == 'schedule' && github.event.schedule == '"+nativePrimarySchedule+"'"));
+ assert(yaml.includes("if: github.event_name == 'push' || github.event_name == 'pull_request'"));
 });

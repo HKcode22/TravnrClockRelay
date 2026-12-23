@@ -1,6 +1,9 @@
 name: Travnr external clock relay (isolated)
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('TRAVNR EXTERNAL CLOCK {0}', inputs.lane) || 'Travnr relay tests' }}
+run-name: ${{ github.event_name == 'schedule' && 'TRAVNR GITHUB PRIMARY ROLLING_ROOT' || github.event_name == 'workflow_dispatch' && format('TRAVNR EXTERNAL CLOCK {0}', inputs.lane) || 'Travnr relay tests' }}
 on:
+  schedule:
+    # Native primary pulse, distinct from managed Cron backup :08/:18/...
+    - cron: '2,12,22,32,42,52 * * * *'
   push:
     branches: [main]
   pull_request:
@@ -16,11 +19,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: travnr-external-clock-${{ github.event_name }}-${{ inputs.lane || 'CLOCK_ONLY' }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'singleton' }}
+  group: travnr-external-clock-${{ github.event_name == 'schedule' && 'workflow_dispatch' || github.event_name }}-${{ github.event_name == 'schedule' && 'ROLLING_ROOT' || inputs.lane || 'CLOCK_ONLY' }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'singleton' }}
   cancel-in-progress: false
 jobs:
   offline-tests:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -93,8 +96,10 @@ jobs:
   independent-wake:
     if: >-
       github.repository == 'HKcode22/TravnrClockRelay' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      github.run_attempt == 1 && inputs.lane == 'ROLLING_ROOT' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && inputs.lane == 'ROLLING_ROOT') ||
+       (github.event_name == 'schedule' && github.event.schedule == '2,12,22,32,42,52 * * * *' &&
+        vars.TRAVNR_UV022_CUTOVER_ENABLED == '1' && vars.TRAVNR_UV022_LEGACY_ROUTES_PAUSED == '1')) &&
       vars.TRAVNR_RELAY_MODE == 'MULTI_LANE' &&
       vars.TRAVNR_RELAY_ROLLING_ENABLED == '1' &&
       vars.TRAVNR_RELAY_ROLLING_ROUTE == 'INDEPENDENT_WAKE' &&
@@ -126,5 +131,6 @@ jobs:
           AERODATABOX_API_KEY: ''
           AERODATABOX_WEBHOOK_SECRET: ''
           RAPIDAPI_KEY: ''
+          TRAVNR_NATIVE_PRIMARY_SCHEDULE: ${{ github.event.schedule }}
           P6_INDEPENDENT_WAKE_ENTRYPOINT: '1'
         run: node isolated/independent-wake.mjs
