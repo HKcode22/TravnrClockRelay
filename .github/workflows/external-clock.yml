@@ -131,6 +131,7 @@ jobs:
           AERODATABOX_API_KEY: ''
           AERODATABOX_WEBHOOK_SECRET: ''
           RAPIDAPI_KEY: ''
+          TRAVNR_RELAY_FULL_RETENTION_APPROVED: ${{ vars.TRAVNR_RELAY_FULL_RETENTION_APPROVED }}
           TRAVNR_NATIVE_PRIMARY_SCHEDULE: ${{ github.event.schedule }}
           P6_INDEPENDENT_WAKE_ENTRYPOINT: '1'
         run: node isolated/independent-wake.mjs
