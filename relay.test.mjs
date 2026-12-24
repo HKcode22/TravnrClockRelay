@@ -449,3 +449,36 @@ test("self pending exhaustion, wrong lane, wrong SHA and terminal state never di
   const r=await runPulse(x.env,x.opts);assert.equal(r.status,"EXTERNAL_WAKE_PREFLIGHT_DEFERRED_NO_POST");assert.equal(r.reason,"HOLD_EXTERNAL_CLOCK_"+reason);assert.equal(r.relayDispatches,0);assert.equal(reads,n);
  }
 });
+
+test("primary recovery enumerates all 298 other-lane failures and 28 cancellations without resetting original commissioning",async()=>{
+ for(const defect of ["none","primaryOnLastPage","duplicate","changedCount","truncated","overCap","unknownOnLastPage"]){
+  const x=multi("PRIMARY_BACKSTOP"),base=x.opts.fetcher,seen=[];
+  x.opts.fetcher=async(url,init)=>{
+   if(init.method==="GET"&&url.includes(root+RELAY+"/actions/workflows/external-clock.yml/runs?")){
+    const q=new URL(url),status=q.searchParams.get("status"),page=Number(q.searchParams.get("page")||1);
+    if(!["failure","cancelled"].includes(status))return base(url,init);
+    const total=status==="failure"?298:28;
+    seen.push([status,page]);
+    assert.equal(q.searchParams.get("created"),">="+x.env.TRAVNR_RELAY_PRIMARY_SINCE_UTC);
+    const rows=Array.from({length:Math.min(100,total-(page-1)*100)},(_,i)=>{
+     const n=(page-1)*100+i,runId=(status==="failure"?1000:2000)+n;
+     const same=defect==="primaryOnLastPage"&&status==="failure"&&n===297;
+     return {...row(defect==="duplicate"&&status==="failure"&&n===200?1000:runId,"external-clock.yml",SHA),conclusion:status,
+       display_title:defect==="unknownOnLastPage"&&status==="failure"&&n===297?"unknown": "TRAVNR EXTERNAL CLOCK "+(same?"PRIMARY_BACKSTOP":"ROLLING_ROOT")};
+    });
+    if(defect==="truncated"&&status==="failure"&&page===3)rows.pop();
+    return wrap({total_count:defect==="overCap"&&status==="failure"?1001:defect==="changedCount"&&status==="failure"&&page===2?299:total,workflow_runs:rows});
+   }
+   return base(url,init);
+  };
+  const result=await runPulse(x.env,x.opts);
+  if(defect==="none"){
+   assert.deepEqual(seen,[["failure",1],["failure",2],["failure",3],["cancelled",1]]);
+   assert.equal(result.targetRunId,201);assert.equal(x.posts(),1);
+   assert(x.events.some(e=>e.status==="PRIOR_RELAY_HISTORY_COMPLETE_NO_UNRECONCILED_SAME_LANE"&&e.reviewedFailureRows===326));
+  }else{
+   assert.equal(x.posts(),0,defect);
+   assert.match(result.status,/QUARANTINED|PREFLIGHT_DEFERRED/,defect);
+  }
+ }
+});
