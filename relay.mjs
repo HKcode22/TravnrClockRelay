@@ -22,11 +22,18 @@ const active=["queued","in_progress","waiting","requested","pending"];
 const MULTI_LANES=["CLOCK_ONLY","PRIMARY_BACKSTOP","ROLLING_ROOT"];
 const laneTitle=lane=>"TRAVNR EXTERNAL CLOCK "+lane;
 const result=(status,fields={})=>({status,...fields,providerCallsByRelay:0,databaseReadsByRelay:0,databaseWritesByRelay:0,paidAuthorityGranted:false});
-export function rootInputs(now,from,until,main,four){
+// Owner-set review window (days). Default 60 = previous hard-coded bound; the owner's standing
+// authorization may raise it (60..400) through TRAVNR_RELAY_MAX_REVIEW_DAYS. Anything else holds.
+export function reviewWindowMs(raw){
+ if(raw===undefined||raw==="")return 60*24*3600000;
+ if(typeof raw!=="string"||!/^[0-9]{2,3}$/.test(raw)||Number(raw)<60||Number(raw)>400)HOLD("REVIEW_WINDOW_DAYS");
+ return Number(raw)*24*3600000;
+}
+export function rootInputs(now,from,until,main,four,maxMs=60*24*3600000){
  // This is only a prospective scheduling hint. The target's existing V0102
  // claim/actual DB clock, signed policy, SHA, STOP and all release gates remain.
  const a=stamp(from),z=stamp(until),epoch=Math.floor(now/1000)*1000;
- if(a%1000||z%1000||z<=a||z-a>60*24*3600000||!sha(main)||!Number.isSafeInteger(now))HOLD("POLICY_SCOPE");
+ if(a%1000||z%1000||z<=a||z-a>maxMs||!sha(main)||!Number.isSafeInteger(now))HOLD("POLICY_SCOPE");
  if(now<a||now>=z)return null;
  const start=a+Math.floor((now-a)/(120*MIN))*120*MIN,end=Math.min(start+120*MIN,z);
  if(end-now<20*MIN)return null;
@@ -271,7 +278,7 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
   if(multi&&env.TRAVNR_TARGET_FORWARD_ENV_READY!=="1")HOLD("TARGET_FORWARD_ENV_NOT_COMMISSIONED");
   if(!sha(env.TRAVNR_APPROVED_TARGET_MAIN_SHA)||typeof env.TRAVNR_TARGET_ACTIONS_TOKEN!=="string"||env.TRAVNR_TARGET_ACTIONS_TOKEN.length<16)HOLD("TARGET_CONFIGURATION");
   const since=stamp(multi?env[lanePrefix+"_SINCE_UTC"]:env.TRAVNR_RELAY_MODE_SINCE_UTC);
-  if(since>start||start-since>60*24*3600000)HOLD("MODE_CLOCK");
+  if(since>start||start-since>reviewWindowMs(env.TRAVNR_RELAY_MAX_REVIEW_DAYS))HOLD("MODE_CLOCK");
   // Any prior failed relay attempt in this owner-reviewed mode quarantines
   // uncertain POSTs indefinitely until mode is independently reconciled.
   // The date-filtered total_count is sufficient even if results paginate.
@@ -339,7 +346,7 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
    // Read-only commissioning uses at most two hours from its reviewed
    // mode start, without pretending a signed paid calendar already exists.
    const a=verify?since:stamp(env.TRAVNR_ROLLING_POLICY_FROM_UTC),z=verify?since+120*MIN:stamp(env.TRAVNR_ROLLING_POLICY_UNTIL_UTC);
-   if(!verify&&(a%1000||z%1000||z<=a||z-a>60*24*3600000||since<a||since>=z))HOLD("DIRECT_POLICY_SCOPE");
+   if(!verify&&(a%1000||z%1000||z<=a||z-a>reviewWindowMs(env.TRAVNR_RELAY_MAX_REVIEW_DAYS)||since<a||since>=z))HOLD("DIRECT_POLICY_SCOPE");
    if(now()<a||z-now()<(verify?5:25)*MIN)return result("DEFER_OUTSIDE_OR_LATE_POLICY_WINDOW",clock);
    directUntil=z;
    // Never launch direct recovery alongside an old controller. Native
@@ -445,7 +452,7 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
   }else{
    // Reuse existing manual dynamic root admission; do not simulate schedule
    // event or bypass the actual signed DB-clock authorization/custody.
-   rootScope=rootInputs(now(),env.TRAVNR_ROLLING_POLICY_FROM_UTC,env.TRAVNR_ROLLING_POLICY_UNTIL_UTC,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,env.TRAVNR_ROLLING_FOUR_APPROVED==="1");
+   rootScope=rootInputs(now(),env.TRAVNR_ROLLING_POLICY_FROM_UTC,env.TRAVNR_ROLLING_POLICY_UNTIL_UTC,env.TRAVNR_APPROVED_TARGET_MAIN_SHA,env.TRAVNR_ROLLING_FOUR_APPROVED==="1",reviewWindowMs(env.TRAVNR_RELAY_MAX_REVIEW_DAYS));
    if(!rootScope)return result("DEFER_OUTSIDE_OR_LATE_POLICY_WINDOW",clock);
    const startUtc=encodeURIComponent(">="+rootScope.windowStart);
    const current=complete(await get(TARGET,q+"&created="+startUtc),"workflow_runs").map(x=>exact(x,wf,TARGET));

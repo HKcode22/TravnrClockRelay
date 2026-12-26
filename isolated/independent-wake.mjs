@@ -21,6 +21,13 @@ const uv022Route=Object.freeze({lane:"UV022_BRANCH",workflow:UV022_WORKFLOW,
 const root="https://api.github.com/repos/"+TARGET;
 const sha=x=>/^[a-f0-9]{40}$/.test(x??"");
 const hold=x=>{throw Error("HOLD_INDEPENDENT_WAKE_"+x);};
+// Owner-set review window in days (default 60 = prior hard-coded bound; 60..400 by standing authorization).
+const graceMs=raw=>{const n=raw===undefined||raw===""?120:Number(raw);return Number.isInteger(n)&&n>=30&&n<=1440?n*60000:120*60000;};
+const reviewWindowMs=raw=>{
+ if(raw===undefined||raw==="")return 60*86400000;
+ if(typeof raw!=="string"||!/^[0-9]{2,3}$/.test(raw)||Number(raw)<60||Number(raw)>400)hold("REVIEW_WINDOW_DAYS");
+ return Number(raw)*86400000;
+};
 export const routes=Object.freeze([
  ["SOURCE_POST","phase5-source-upcoming-queue-main-scheduled-readonly.yml",{confirm:"RUN_CURRENT_SIGNED_SOURCE_POST_CYCLE"}],
  // Retention is in the FIRST bounded two-lane group alongside SOURCE/POST:
@@ -70,7 +77,7 @@ export function admitIndependentWake(e,clock){
     e.TRAVNR_UV022_APPROVED_BRANCH_SHA===e.GITHUB_SHA||
     ![undefined,"","0","1"].includes(e.TRAVNR_RELAY_FULL_RETENTION_APPROVED)))||
   !Number.isFinite(from)||!Number.isFinite(until)||new Date(from).toISOString()!==e.TRAVNR_ROLLING_POLICY_FROM_UTC||
-  new Date(until).toISOString()!==e.TRAVNR_ROLLING_POLICY_UNTIL_UTC||clock<from||clock>=until||until-from>60*86400000||
+  new Date(until).toISOString()!==e.TRAVNR_ROLLING_POLICY_UNTIL_UTC||clock<from||clock>=until||until-from>reviewWindowMs(e.TRAVNR_RELAY_MAX_REVIEW_DAYS)||
   typeof e.TRAVNR_TARGET_ACTIONS_TOKEN!=="string"||e.TRAVNR_TARGET_ACTIONS_TOKEN.length<16||
   ["DATABASE_URL","AERODATABOX_API_KEY","AERODATABOX_WEBHOOK_SECRET","RAPIDAPI_KEY","V39_P5_SOURCE_DATABASE_URL","P5_V39_PRE_DATABASE_URL"].some(k=>e[k])||
   e.NODE_TLS_REJECT_UNAUTHORIZED==="0")hold("SCOPE");
@@ -126,7 +133,18 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
      const response=await request("/git/ref/heads/"+UV022_REF);
      current=response.ok?(await response.json())?.object?.sha:null;
     }catch{current=null}
-    if(current!==a.uv022Sha)return {lane:r.lane,status:"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED"};
+    if(current!==a.uv022Sha){
+     // A pin that stays behind the branch head silently stops all collection. Armed by the owner at go-live:
+     // if the unpinned head is older than the grace period, mark the run STALLED so GitHub notifies the owner.
+     let stalled=false;
+     if(e.TRAVNR_STALL_ALERT_ARMED==="1"&&typeof current==="string"&&/^[a-f0-9]{40}$/.test(current)){
+      try{
+       const c=await request("/commits/"+current),when=Date.parse((await c.json())?.commit?.committer?.date);
+       stalled=c.ok&&Number.isFinite(when)&&start-when>=graceMs(e.TRAVNR_STALL_GRACE_MINUTES);
+      }catch{stalled=true}
+     }
+     return {lane:r.lane,status:stalled?"UV022_BRANCH_PIN_STALLED_ALERT":"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED"};
+    }
    }
    const blocked=await busy(r);
    if(blocked)return {lane:r.lane,status:blocked};
@@ -179,6 +197,9 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  }
  for(let i=0;i<selected.length;i+=2)out.push(...await Promise.all(selected.slice(i,i+2).map(wakeRoute)));
  const result={status:"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF",relayRunId:Number(e.GITHUB_RUN_ID),targetSha:a.targetSha,lanes:out,providerCalls:0,databaseWrites:0,paidAuthorityGranted:false};
- emit(result);return result;
+ emit(result);
+ // Loud failure (run goes red, owner is notified) only for a stalled pin; collection state is untouched.
+ if(out.some(x=>x.status==="UV022_BRANCH_PIN_STALLED_ALERT"))throw Error("HOLD_INDEPENDENT_WAKE_UV022_PIN_STALLED");
+ return result;
 }
 if(process.env.P6_INDEPENDENT_WAKE_ENTRYPOINT==="1")independentWake(process.env,{emit:x=>console.log(JSON.stringify(x))}).catch(e=>{console.error(/^HOLD_INDEPENDENT_WAKE_[A-Z_]+$/.test(e?.message??"")?e.message:"HOLD_INDEPENDENT_WAKE_REDACTED");process.exitCode=2;});

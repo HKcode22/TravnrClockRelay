@@ -482,3 +482,9 @@ test("primary recovery enumerates all 298 other-lane failures and 28 cancellatio
   }
  }
 });
+import {reviewWindowMs} from "./relay.mjs";
+test("relay review window: default 60 days, bounded 60..400, otherwise hold",()=>{
+ assert.equal(reviewWindowMs(undefined),60*86400000);assert.equal(reviewWindowMs(""),60*86400000);
+ assert.equal(reviewWindowMs("130"),130*86400000);assert.equal(reviewWindowMs("400"),400*86400000);
+ for(const bad of ["59","401","x","60.5","-90"])assert.throws(()=>reviewWindowMs(bad),/HOLD_EXTERNAL_CLOCK_REVIEW_WINDOW_DAYS/);
+});

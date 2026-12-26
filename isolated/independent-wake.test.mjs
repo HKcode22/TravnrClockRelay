@@ -354,3 +354,34 @@ test("UV022 full retention uses only existing explicit approval and original ful
  }
  assert.throws(()=>admitIndependentWake({...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_RELAY_FULL_RETENTION_APPROVED:"invalid"},clock),/SCOPE/);
 });
+function stallFixture(commitDate,{armed="1",grace}={}){
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_STALL_ALERT_ARMED:armed,...(grace?{TRAVNR_STALL_GRACE_MINUTES:grace}:{})};
+ const base=fixture(),calls=[];
+ const fetcher=async(url,init)=>{
+  calls.push({url,method:init.method});
+  if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))return Response.json({object:{sha:"0".repeat(40)}});
+  if(url.endsWith("/commits/"+"0".repeat(40)))return Response.json({commit:{committer:{date:commitDate}}});
+  return base.fetcher(url,init);
+ };
+ return {e,fetcher,calls};
+}
+test("armed stall alert: an unpinned head older than the grace fails the run loudly AFTER retention still ran",async()=>{
+ const f=stallFixture("2026-11-25T00:00:00.000Z");
+ const emitted=[];
+ await assert.rejects(independentWake(f.e,{fetcher:f.fetcher,now:()=>clock,emit:x=>emitted.push(x)}),/HOLD_INDEPENDENT_WAKE_UV022_PIN_STALLED/);
+ assert.equal(emitted[0].lanes[0].status,"UV022_BRANCH_PIN_STALLED_ALERT");
+ assert.equal(emitted[0].lanes[1].status,"ACK_NOT_COLLECTION_PROOF");
+ assert(!f.calls.some(x=>x.method==="POST"&&x.url.includes("phase6-private-transport-two-login-readonly-manual")));
+});
+test("stall alert is quiet inside the grace period, when unarmed, and never dispatches",async()=>{
+ for(const f of [stallFixture("2026-11-25T03:30:00.000Z"),stallFixture("2026-11-25T00:00:00.000Z",{armed:"0"}),stallFixture("2026-11-25T00:00:00.000Z",{armed:""})]){
+  const out=await independentWake(f.e,{fetcher:f.fetcher,now:()=>clock});
+  assert.equal(out.lanes[0].status,"UV022_BRANCH_PIN_UNVERIFIED_DEFERRED");
+ }
+});
+test("review window days: default 60, owner may raise to 400, anything else holds",async()=>{
+ const wide={...env,TRAVNR_ROLLING_POLICY_FROM_UTC:"2026-11-23T00:00:00.000Z",TRAVNR_ROLLING_POLICY_UNTIL_UTC:"2027-03-10T00:00:00.000Z"};
+ assert.throws(()=>admitIndependentWake(wide,clock),/HOLD_INDEPENDENT_WAKE_SCOPE/);
+ assert.equal(admitIndependentWake({...wide,TRAVNR_RELAY_MAX_REVIEW_DAYS:"130"},clock).until,Date.parse("2027-03-10T00:00:00.000Z"));
+ for(const bad of ["59","401","abc","60.5"," 90"])assert.throws(()=>admitIndependentWake({...wide,TRAVNR_RELAY_MAX_REVIEW_DAYS:bad},clock),/HOLD_INDEPENDENT_WAKE_REVIEW_WINDOW_DAYS/);
+});
