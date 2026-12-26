@@ -1,0 +1,58 @@
+name: Rolling Cron lease renewal (NO provider)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['cron-lease-rolling.mjs','cron-lease-rolling-run.mjs','cron-lease-rolling.test.mjs','.github/workflows/cron-lease-rolling.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Read-only plan only (no Cron write)'
+        required: true
+        default: 'DRY_RUN_READ_ONLY'
+        type: choice
+        options: [DRY_RUN_READ_ONLY]
+  schedule:
+    # Daily. The runtime renews only when a lease is within 7 days of lapsing, and never past the owner ceiling.
+    - cron: '23 9 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: managed-cron-write-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: false
+jobs:
+  offline:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node --check cron-lease-rolling.mjs && node --check cron-lease-rolling-run.mjs && node --test cron-lease-rolling.test.mjs
+  renew-rolling:
+    if: >-
+      github.repository == 'HKcode22/TravnrClockRelay' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.TRAVNR_LEASE_CONTINUITY_ARMED == '1' && vars.TRAVNR_LEASE_ENV_READY == '1'
+    environment: travnr-cron-lease-renewal
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - name: Renew existing pair on a rolling basis, no replay
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRAVNR_CRON_ACCOUNT_KEY: ${{ secrets.TRAVNR_CRON_ACCOUNT_KEY }}
+          TRAVNR_CRON_RELAY_TOKEN: ${{ secrets.TRAVNR_CRON_RELAY_TOKEN }}
+          TRAVNR_LEASE_CONTINUITY_ARMED: ${{ vars.TRAVNR_LEASE_CONTINUITY_ARMED }}
+          TRAVNR_LEASE_ENV_READY: ${{ vars.TRAVNR_LEASE_ENV_READY }}
+          TRAVNR_CRON_LEASE_CEILING_UTC: ${{ vars.TRAVNR_CRON_LEASE_CEILING_UTC }}
+          TRAVNR_TARGET_ACTIONS_TOKEN: ''
+          DATABASE_URL: ''
+          AERODATABOX_API_KEY: ''
+          RAPIDAPI_KEY: ''
+        run: node cron-lease-rolling-run.mjs
