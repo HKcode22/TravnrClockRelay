@@ -32,6 +32,8 @@ export function managedSpec({lane,until,token,now,forDisable=false}){
   notification:{onFailure:true,onFailureCount:1,onSuccess:true,onDisable:true,mode:1},
   extendedData:{headers:fixedHeaders(token),body:JSON.stringify({ref:"main",return_run_details:true,...(lane==="CLOCK_ONLY"?{}:{inputs:{lane}})})}};
 }
+/** The alert settings cron-audit.mjs checks; onSuccess and mode are preferences. */
+export const auditedNotification=spec=>({...spec,notification:{onFailure:true,onFailureCount:1,onDisable:true}});
 export function exactManaged(j,s,n,enabled,{requireToken=true}={}){
  const h=Object.fromEntries(Object.entries(j?.extendedData?.headers??{}).map(([k,v])=>[k.toLowerCase(),v]));
  if(!j||j.jobId!==n||j.title!==s.title||j.url!==s.url||j.enabled!==enabled||j.saveResponses!==true||
@@ -166,14 +168,18 @@ export async function renewExactLease({lane,until,priorUntil,token,now,jobId,con
  const live=(await request("GET","/jobs/"+jobId)).jobDetails;
  if(live?.enabled!==true)HOLD("RENEW_ACTIVE_ONLY");
  if(live.schedule?.expiresAt===after.schedule.expiresAt){
-  exactManaged(live,after,jobId,true);await stable();
+  exactManaged(live,auditedNotification(after),jobId,true);await stable();
   return {status:"EXACT_LEASE_ALREADY_RENEWED_NO_WRITE",lane,jobId,priorUntil,until,relayPin:pin,cronMutations:0,...zero};
  }
- exactManaged(live,before,jobId,true);
+ // A renewal changes the expiry only, so it asks of the alert settings what the
+ // audit asks (auditedNotification) and requires them unchanged afterwards.
+ exactManaged(live,auditedNotification(before),jobId,true);
  await stable();
  emit({status:"CRON_LEASE_RENEW_ATTEMPT_NO_REPLAY",lane,jobId,priorUntil,until,relayPin:pin});
  await request("PATCH","/jobs/"+jobId,{job:{schedule:after.schedule}});
- exactManaged((await request("GET","/jobs/"+jobId)).jobDetails,after,jobId,true);
+ const renewed=(await request("GET","/jobs/"+jobId)).jobDetails;
+ exactManaged(renewed,auditedNotification(after),jobId,true);
+ if(!eq(renewed.notification,live.notification)||!eq(renewed.extendedData,live.extendedData))HOLD("JOB_READBACK");
  await stable();
  return {status:"MANAGED_CRON_LEASE_RENEWED_VERIFIED_NOT_EXECUTION_PROOF",lane,jobId,priorUntil,until,relayPin:pin,cronMutations:1,...zero};
 }

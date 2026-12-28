@@ -102,6 +102,7 @@ function renewalFixture(fault=""){
  let job={jobId:42,...(fault==="already"?newer:old),enabled:fault!=="disabled"};
  if(fault==="otherExpiry")job.schedule={...job.schedule,expiresAt:20261121080000};
  if(fault==="tokenDrift")job.extendedData={...job.extendedData,headers:{...job.extendedData.headers,Authorization:"Bearer "+newTok}};
+ if(fault==="preferences")job.notification={...job.notification,onSuccess:false,mode:0};
  const calls=[],events=[];
  return {args,calls,events,main:async()=>pin,emit:x=>events.push(x),request:async(method,path,body)=>{
   calls.push(method);
@@ -115,6 +116,10 @@ test("exact active lease renewal patches schedule only and verifies original job
  const f=renewalFixture(),r=await renewExactLease(f.args,f);assert.equal(r.status,"MANAGED_CRON_LEASE_RENEWED_VERIFIED_NOT_EXECUTION_PROOF");assert.deepEqual(f.calls,["GET","GET","PATCH","GET"]);assert.equal(r.cronMutations,1);assert(!JSON.stringify([r,f.events]).includes(tok));
 });
 test("already renewed exact lease is readback-only",async()=>{const f=renewalFixture("already"),r=await renewExactLease(f.args,f);assert.equal(r.cronMutations,0);assert.deepEqual(f.calls,["GET","GET"])});
+test("alert preferences the audit ignores do not block a renewal",async()=>{
+ const f=renewalFixture("preferences"),r=await renewExactLease(f.args,f);
+ assert.equal(r.status,"MANAGED_CRON_LEASE_RENEWED_VERIFIED_NOT_EXECUTION_PROOF");
+});
 test("disabled, different expiry or credential drift cannot renew",async()=>{for(const fault of ["disabled","otherExpiry","tokenDrift"]){const f=renewalFixture(fault);await assert.rejects(renewExactLease(f.args,f));assert.deepEqual(f.calls,["GET","GET"])}});
 test("too early, expired, overlong or non-extending renewal is refused before network",async()=>{for(const patch of [{now:now-8*86400000},{now:Date.parse(until)},{until:"2026-12-05T08:00:00.000Z"},{until}]){const f=renewalFixture();await assert.rejects(renewExactLease({...f.args,...patch},f),/RENEW_BOUNDS/);assert.equal(f.calls.length,0)}});
 test("uncertain renewal response does not repeat PATCH",async()=>{const f=renewalFixture("unknown");await assert.rejects(renewExactLease(f.args,f));assert.deepEqual(f.calls,["GET","GET","PATCH"])});

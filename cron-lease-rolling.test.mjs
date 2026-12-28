@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {renewRolling,planRenewal,expiryNumToMs} from "./cron-lease-rolling.mjs";
+import {renewRolling,planRenewal,expiryNumToMs,differences} from "./cron-lease-rolling.mjs";
 import {managedSpec,ACTUAL_PAIR} from "./cron-admin.mjs";
 const pin="a".repeat(40),token="github_pat_"+"x".repeat(40),D=86400000;
 const mk=(now,until,fault="")=>{
@@ -58,4 +58,13 @@ test("dry run decides exactly like the real run and never writes",async()=>{
  assert.equal(r.status,"ROLLING_LEASE_DRY_RUN_READ_ONLY_NO_WRITE");assert.equal(r.cronMutations,0);
  assert.equal(r.rows[0].wouldDo,"RENEW");assert.equal(r.rows[0].wouldRenewTo,"2027-01-13T08:00:00.000Z");
  assert.equal(f.calls.some(c=>c.method==="PATCH"),false);
+});
+
+test("the dry run names differing fields and never their values",()=>{
+ const spec=managedSpec({lane:"ROLLING_ROOT",until:"2026-11-20T08:00:00.000Z",token:"github_pat_"+"t".repeat(40),now:Date.parse("2026-11-18T08:00:00Z")});
+ assert.deepEqual(differences(structuredClone(spec),spec),[]);
+ const live=structuredClone(spec);
+ live.extendedData.headers.Authorization="Bearer github_pat_"+"n".repeat(40);live.notification.onSuccess=false;
+ assert.deepEqual(differences(live,spec),["headers.authorization","notification.onSuccess"]);
+ assert.ok(!JSON.stringify(differences(live,spec)).includes("github_pat_"));
 });

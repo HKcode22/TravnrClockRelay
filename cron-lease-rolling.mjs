@@ -5,7 +5,7 @@
  * Never renews past TRAVNR_CRON_LEASE_CEILING_UTC, the owner's one-time standing
  * authorization of how long the clock may keep running. No new job, no enabling,
  * no credential change, no provider, database, paid authority or target dispatch. */
-import {ACTUAL_PAIR,renewExactLease} from "./cron-admin.mjs";
+import {ACTUAL_PAIR,renewExactLease,managedSpec,auditedNotification} from "./cron-admin.mjs";
 const HOL=s=>{throw Error("HOLD_LEASE_ROLLING_"+s)};
 const sha=s=>typeof s==="string"&&/^[a-f0-9]{40}$/.test(s);
 const DAY=86400000,STEP=14*DAY,TRIGGER=7*DAY;
@@ -26,6 +26,19 @@ export function planRenewal({priorMs,now,ceilingMs}){
  if(priorMs>=ceilingMs)return {action:"NONE_AT_OWNER_CEILING"};
  return {action:"RENEW",untilMs:Math.min(priorMs+STEP,ceilingMs)};
 }
+/** Field names only, never values: what the renewal's comparison would refuse. */
+export function differences(live,spec){
+ const headers=Object.fromEntries(Object.entries(live?.extendedData?.headers??{}).map(([k,v])=>[k.toLowerCase(),v]));
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ return [
+  ...["title","url","saveResponses","requestMethod","type","requestTimeout","redirectSuccess"].filter(k=>!same(live?.[k],spec[k])),
+  ...(live?.auth?.enable===false?[]:["auth.enable"]),
+  ...(live?.extendedData?.body===spec.extendedData.body?[]:["body"]),
+  ...(Object.keys(headers).length===4?[]:["headers.count"]),
+  ...Object.entries(spec.extendedData.headers).filter(([k,v])=>headers[k.toLowerCase()]!==v).map(([k])=>"headers."+k.toLowerCase()),
+  ...Object.entries(spec.schedule).filter(([k,v])=>!same(live?.schedule?.[k],v)).map(([k])=>"schedule."+k),
+  ...Object.entries(spec.notification).filter(([k,v])=>!same(live?.notification?.[k],v)).map(([k])=>"notification."+k)];
+}
 /** Read-only dry run: same checks and decisions, zero writes. */
 export async function planRolling({env,now},{request}){
  if(!sha(env.GITHUB_SHA)||!Number.isSafeInteger(now))HOL("SCOPE");
@@ -36,7 +49,10 @@ export async function planRolling({env,now},{request}){
   const live=(await request("GET","/jobs/"+x.jobId)).jobDetails;
   if(live?.jobId!==x.jobId||live.enabled!==true)HOL("RENEW_ACTIVE_ONLY");
   const priorMs=expiryNumToMs(live.schedule?.expiresAt),plan=planRenewal({priorMs,now,ceilingMs});
-  rows.push({...x,priorUntil:iso(priorMs),wouldDo:plan.action,...(plan.untilMs?{wouldRenewTo:iso(plan.untilMs)}:{})});
+  // Checked at every dry run, not first on the day a renewal is due.
+  const token=/^github_pat_[A-Za-z0-9_]{25,}$/.test(env.TRAVNR_CRON_RELAY_TOKEN??"")?env.TRAVNR_CRON_RELAY_TOKEN:"github_pat_"+"x".repeat(40);
+  const differs=differences(live,auditedNotification(managedSpec({lane:x.lane,until:iso(priorMs),token,now})));
+  rows.push({...x,priorUntil:iso(priorMs),wouldDo:plan.action,differs,...(plan.untilMs?{wouldRenewTo:iso(plan.untilMs)}:{})});
  }
  return {status:"ROLLING_LEASE_DRY_RUN_READ_ONLY_NO_WRITE",ceiling:c,rows,cronMutations:0,...zero};
 }
