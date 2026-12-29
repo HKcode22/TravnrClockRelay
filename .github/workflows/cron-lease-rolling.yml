@@ -56,3 +56,21 @@ jobs:
           AERODATABOX_API_KEY: ''
           RAPIDAPI_KEY: ''
         run: node cron-lease-rolling-run.mjs
+  # GitHub switches off scheduled workflows in a public repository after 60 days
+  # without activity, which would stop the lease renewal between cycles. Enabling
+  # an enabled workflow again restarts that count. Writes nothing else.
+  keep-schedules-enabled:
+    if: github.repository == 'HKcode22/TravnrClockRelay' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable the scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for f in cron-lease-rolling.yml cron-audit.yml external-clock.yml; do
+            gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$f/enable"
+          done
