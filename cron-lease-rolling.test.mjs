@@ -46,7 +46,6 @@ test("second run is a no-write (already far enough) and ceiling is honored",asyn
 test("refuses unarmed, bad token, missing/absurd ceiling, disabled job, main drift",async()=>{
  const f=()=>mk(now,Date.parse("2026-12-30T08:00:00.000Z")),c="2027-06-30T00:00:00.000Z";
  await assert.rejects(renewRolling({env:{...env(c),TRAVNR_LEASE_CONTINUITY_ARMED:"0"},now},f()),/SCOPE/);
- await assert.rejects(renewRolling({env:{...env(c),TRAVNR_CRON_RELAY_TOKEN:"bad"},now},f()),/SCOPE/);
  await assert.rejects(renewRolling({env:{...env(c),TRAVNR_CRON_LEASE_CEILING_UTC:undefined},now},f()),/CEILING/);
  await assert.rejects(renewRolling({env:env("2099-01-01T00:00:00.000Z"),now},f()),/CEILING/);
  await assert.rejects(renewRolling({env:env(c),now},mk(now,Date.parse("2026-12-30T08:00:00.000Z"),"disabled")),/RENEW_ACTIVE_ONLY/);
@@ -67,4 +66,24 @@ test("the dry run names differing fields and never their values",()=>{
  live.extendedData.headers.Authorization="Bearer github_pat_"+"n".repeat(40);live.notification.onSuccess=false;
  assert.deepEqual(differences(live,spec),["headers.authorization","notification.onSuccess"]);
  assert.ok(!JSON.stringify(differences(live,spec)).includes("github_pat_"));
+});
+
+test("renewal needs no copy of the job's credential and leaves the stored one unchanged",async()=>{
+ const f=mk(now,Date.parse("2026-12-30T08:00:00.000Z")),c="2027-06-30T00:00:00.000Z";
+ for(const x of ACTUAL_PAIR)f.store.get(x.jobId).extendedData.headers.Authorization="Bearer github_pat_"+"z".repeat(40);
+ const stored=structuredClone(f.store.get(8890475).extendedData);
+ const {TRAVNR_CRON_RELAY_TOKEN,...without}=env(c);
+ const r=await renewRolling({env:without,now},f);
+ assert.equal(r.status,"ROLLING_LEASE_RENEWED_VERIFIED");
+ assert.deepEqual(f.store.get(8890475).extendedData,stored);
+});
+test("a job with no credential, or a changed request, is refused before any write",async()=>{
+ const c="2027-06-30T00:00:00.000Z";
+ for(const spoil of [j=>{j.extendedData.headers.Authorization=""},j=>{j.extendedData.body="{}"},j=>{j.url="https://example.test/x"}]){
+  const f=mk(now,Date.parse("2026-12-30T08:00:00.000Z"));spoil(f.store.get(8890475));
+  await assert.rejects(renewRolling({env:env(c),now},f),/JOB_READBACK|MANAGED_TITLE_DESTINATION_DRIFT/);
+  assert.equal(f.calls.some(x=>x.method==="PATCH"),false);
+  const d=await planRolling({env:env(c),now},f);
+  assert.equal(d.rows[0].renewable,false);
+ }
 });
