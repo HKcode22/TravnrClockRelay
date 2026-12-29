@@ -20,6 +20,8 @@ export const LANES=Object.freeze({
 });
 const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const fixedHeaders=token=>({Authorization:"Bearer "+token,Accept:"application/vnd.github+json","Content-Type":"application/json","X-GitHub-Api-Version":"2022-11-28"});
+// Stands in for the credential where only the rest of the job is compared.
+export const SHAPE_ONLY_TOKEN="github_pat_"+"x".repeat(40);
 export function managedSpec({lane,until,token,now,forDisable=false}){
  if(!Object.hasOwn(LANES,lane)||(!forDisable&&!tokenOK(token))||!Number.isSafeInteger(now)||typeof forDisable!=="boolean")HOLD("SCOPE");
  const end=time(until);
@@ -161,24 +163,28 @@ export async function renewExactLease({lane,until,priorUntil,token,now,jobId,con
  const old=time(priorUntil),end=time(until);
  if(!Number.isSafeInteger(now)||old<now+30*60000||old>now+7*86400000||
     end<=old||end-old>14*86400000||end>now+32*86400000)HOLD("RENEW_BOUNDS");
- const before=managedSpec({lane,until:priorUntil,token,now}),after=managedSpec({lane,until,token,now});
+ // A renewal moves the expiry and nothing else. Without a token the stored
+ // credential is left alone (only its shape is checked) and the read-back
+ // requires the stored request to be byte for byte what it was.
+ const keep=token===undefined,shape=keep?SHAPE_ONLY_TOKEN:token,need={requireToken:!keep};
+ const before=managedSpec({lane,until:priorUntil,token:shape,now}),after=managedSpec({lane,until,token:shape,now});
  const stable=async()=>{if(await main()!==pin)HOLD("RELAY_MAIN_DRIFT")};
  await stable();
  listMatch(await request("GET","/jobs"),before,jobId,now);
  const live=(await request("GET","/jobs/"+jobId)).jobDetails;
  if(live?.enabled!==true)HOLD("RENEW_ACTIVE_ONLY");
  if(live.schedule?.expiresAt===after.schedule.expiresAt){
-  exactManaged(live,auditedNotification(after),jobId,true);await stable();
+  exactManaged(live,auditedNotification(after),jobId,true,need);await stable();
   return {status:"EXACT_LEASE_ALREADY_RENEWED_NO_WRITE",lane,jobId,priorUntil,until,relayPin:pin,cronMutations:0,...zero};
  }
  // A renewal changes the expiry only, so it asks of the alert settings what the
  // audit asks (auditedNotification) and requires them unchanged afterwards.
- exactManaged(live,auditedNotification(before),jobId,true);
+ exactManaged(live,auditedNotification(before),jobId,true,need);
  await stable();
  emit({status:"CRON_LEASE_RENEW_ATTEMPT_NO_REPLAY",lane,jobId,priorUntil,until,relayPin:pin});
  await request("PATCH","/jobs/"+jobId,{job:{schedule:after.schedule}});
  const renewed=(await request("GET","/jobs/"+jobId)).jobDetails;
- exactManaged(renewed,auditedNotification(after),jobId,true);
+ exactManaged(renewed,auditedNotification(after),jobId,true,need);
  if(!eq(renewed.notification,live.notification)||!eq(renewed.extendedData,live.extendedData))HOLD("JOB_READBACK");
  await stable();
  return {status:"MANAGED_CRON_LEASE_RENEWED_VERIFIED_NOT_EXECUTION_PROOF",lane,jobId,priorUntil,until,relayPin:pin,cronMutations:1,...zero};
