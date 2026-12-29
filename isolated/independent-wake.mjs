@@ -89,10 +89,13 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  const start=now(),a=admitIndependentWake(e,start),deadline=Math.min(start+120000,a.until);
  const headers={Authorization:"Bearer "+e.TRAVNR_TARGET_ACTIONS_TOKEN,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"};
  const request=(path,method="GET",body)=>fetcher(root+path,{method,headers:{...headers,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{}),redirect:"error",signal:AbortSignal.timeout(10000)});
- // Only immutable main identity is global. No run counts, history sweeps,
- // predecessor artifacts, or other route's conclusion can block a wake.
+ // No run counts, history sweeps, predecessor artifacts, or other route's
+ // conclusion can block a wake. A moved main holds every route that runs main.
+ // The UV022 route runs the release branch under its own pin, so a merge into
+ // main must not stop collection; the run still fails afterwards, so it is seen.
  const pin=await request("/git/ref/heads/main");
- if(!pin.ok||(await pin.json()).object?.sha!==a.targetSha)hold("TARGET_MAIN_DRIFT");
+ const mainDrift=!pin.ok||(await pin.json()).object?.sha!==a.targetSha;
+ if(mainDrift&&!a.uv022Sha)hold("TARGET_MAIN_DRIFT");
  const utc=new Date(start);
  const out=[];
  // Active-only observation, not historical completeness. Do not compare a
@@ -116,7 +119,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  // dispatched. The original independent main PRIMARY_RETENTION continues.
  // This is not proof other main schedulers have been disabled; the
  // owner-side cutover checks them separately before setting the mode.
- const selected=a.uv022Sha?[uv022Route,routes.find(r=>r.lane==="PRIMARY_RETENTION")]:
+ const selected=a.uv022Sha?[uv022Route,...(mainDrift?[]:[routes.find(r=>r.lane==="PRIMARY_RETENTION")])]:
  routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
@@ -196,10 +199,12 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
   }catch{return {lane:r.lane,status:"ACK_UNKNOWN_OR_REFUSED"};}
  }
  for(let i=0;i<selected.length;i+=2)out.push(...await Promise.all(selected.slice(i,i+2).map(wakeRoute)));
+ if(mainDrift)out.push({lane:"PRIMARY_RETENTION",status:"TARGET_MAIN_DRIFT_HELD"});
  const result={status:"INDEPENDENT_WAKE_COMPLETE_NOT_COLLECTION_PROOF",relayRunId:Number(e.GITHUB_RUN_ID),targetSha:a.targetSha,lanes:out,providerCalls:0,databaseWrites:0,paidAuthorityGranted:false};
  emit(result);
  // Loud failure (run goes red, owner is notified) only for a stalled pin; collection state is untouched.
  if(out.some(x=>x.status==="UV022_BRANCH_PIN_STALLED_ALERT"))throw Error("HOLD_INDEPENDENT_WAKE_UV022_PIN_STALLED");
+ if(mainDrift)hold("TARGET_MAIN_DRIFT");
  return result;
 }
 if(process.env.P6_INDEPENDENT_WAKE_ENTRYPOINT==="1")independentWake(process.env,{emit:x=>console.log(JSON.stringify(x))}).catch(e=>{console.error(/^HOLD_INDEPENDENT_WAKE_[A-Z_]+$/.test(e?.message??"")?e.message:"HOLD_INDEPENDENT_WAKE_REDACTED");process.exitCode=2;});

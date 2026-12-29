@@ -385,3 +385,20 @@ test("review window days: default 60, owner may raise to 400, anything else hold
  assert.equal(admitIndependentWake({...wide,TRAVNR_RELAY_MAX_REVIEW_DAYS:"130"},clock).until,Date.parse("2027-03-10T00:00:00.000Z"));
  for(const bad of ["59","401","abc","60.5"," 90"])assert.throws(()=>admitIndependentWake({...wide,TRAVNR_RELAY_MAX_REVIEW_DAYS:bad},clock),/HOLD_INDEPENDENT_WAKE_REVIEW_WINDOW_DAYS/);
 });
+
+test("a moved main holds the main retention route, fails the run, and still wakes the UV022 branch",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"};
+ const calls=[],base=fixture({drift:true}),seen=[];
+ const fetcher=async(url,init)=>{
+  calls.push({url,method:init.method});
+  if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))return Response.json({object:{sha:"b".repeat(40)}});
+  if(url.includes("branch=phase6b%2Fuv022-clean-restart"))return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="POST"&&url.includes("phase6-private-transport-two-login-readonly-manual.yml/dispatches"))
+   return Response.json({workflow_run_id:567890,run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
+    html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});
+  return base.fetcher(url,init);
+ };
+ await assert.rejects(independentWake(e,{fetcher,now:()=>clock,emit:x=>seen.push(x)}),/TARGET_MAIN_DRIFT/);
+ assert.deepEqual(seen[0].lanes.map(x=>[x.lane,x.status]),[["UV022_BRANCH","ACK_NOT_COLLECTION_PROOF"],["PRIMARY_RETENTION","TARGET_MAIN_DRIFT_HELD"]]);
+ assert.equal(calls.filter(x=>x.method==="POST").length,1);
+});
