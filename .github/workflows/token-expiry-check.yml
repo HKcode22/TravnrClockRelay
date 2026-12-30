@@ -1,0 +1,41 @@
+# Daily: fail (so GitHub emails the owner) when a clock token is about to expire.
+# Prints only the expiry date GitHub reports, never a token.
+name: token-expiry-check
+on:
+  schedule:
+    - cron: '37 13 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/token-expiry-check.yml']
+permissions: {}
+jobs:
+  check:
+    if: github.repository == 'HKcode22/TravnrClockRelay' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: target-actions
+            environment: travnr-target-forward
+          - name: cron-relay
+            environment: travnr-cron-lease-renewal
+    environment: ${{ matrix.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read the expiry date of the ${{ matrix.name }} token
+        env:
+          TOKEN: ${{ matrix.name == 'target-actions' && secrets.TRAVNR_TARGET_ACTIONS_TOKEN || secrets.TRAVNR_CRON_RELAY_TOKEN }}
+          MUST_LAST_UNTIL: ${{ vars.TRAVNR_TOKENS_MUST_LAST_UNTIL || '2027-02-21' }}
+        run: |
+          set -euo pipefail
+          test -n "$TOKEN" || { echo 'token not available to this job'; exit 1; }
+          headers=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+            curl --config - -sS -o /dev/null -D - https://api.github.com/rate_limit | tr -d '\r')
+          grep -q '^HTTP/.* 200' <<<"$headers" || { echo 'GitHub refused the token'; exit 1; }
+          expiry=$(sed -n 's/^github-authentication-token-expiration: //Ip' <<<"$headers" | cut -c1-10)
+          if [ -z "$expiry" ]; then echo 'no expiry date: the token does not expire'; exit 0; fi
+          echo "expires $expiry; must last past $MUST_LAST_UNTIL"
+          [[ "$expiry" > "$MUST_LAST_UNTIL" ]] || { echo 'expires before the cycle ends'; exit 1; }
+          [[ "$expiry" > "$(date -u -d '+14 days' +%F)" ]] || { echo 'expires within 14 days'; exit 1; }
