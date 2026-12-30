@@ -33,7 +33,9 @@ jobs:
           test -n "$TOKEN" || { echo 'token not available to this job'; exit 1; }
           headers=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
             curl --config - -sS -o /dev/null -D - https://api.github.com/rate_limit | tr -d '\r')
-          grep -q '^HTTP/.* 200' <<<"$headers" || { echo 'GitHub refused the token'; exit 1; }
+          status=$(grep -m1 '^HTTP/' <<<"$headers" | awk '{print $2}')
+          echo "GitHub answered HTTP $status; token form: $(grep -qE '^github_pat_[A-Za-z0-9_]{25,}$' <<<"$TOKEN" && [ "$(printf %s "$TOKEN" | wc -l)" = 0 ] && echo expected || echo UNEXPECTED)"
+          [ "$status" = 200 ] || { echo 'GitHub refused the token'; exit 1; }
           expiry=$(sed -n 's/^github-authentication-token-expiration: //Ip' <<<"$headers" | cut -c1-10)
           if [ -z "$expiry" ]; then echo 'no expiry date: the token does not expire'; exit 0; fi
           echo "expires $expiry; must last past $MUST_LAST_UNTIL"
