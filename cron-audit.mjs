@@ -150,7 +150,9 @@ function verifyIndependentWakeReceipt(c,r,n,run,j,jobs,log){
  // are selected only on their own cadence. Do not infer the exact selection
  // clock from GitHub job-start metadata, or require an optional lane on every wake.
  const namesAllowed=c.uv022Cutover===true?["UV022_BRANCH","PRIMARY_RETENTION"]:independentWakeRoutes.map(y=>y.lane);
- const required=namesAllowed.filter(l=>l!=="EARLY_DRAW"&&l!=="CONTROLLER_HEARTBEAT");
+ // With main retention off the wake has no retention lane to report; ticks
+ // from before the switch still carry one.
+ const required=namesAllowed.filter(l=>l!=="EARLY_DRAW"&&l!=="CONTROLLER_HEARTBEAT"&&!(c.uv022MainRetentionOff===true&&l==="PRIMARY_RETENTION"));
  if(x.relayRunId!==n||x.targetSha!==c.targetPin||x.providerCalls!==0||x.databaseWrites!==0||x.paidAuthorityGranted!==false||
     !Array.isArray(x.lanes)||x.lanes.length<required.length||x.lanes.length>namesAllowed.length||
     x.lanes.some(y=>!y||typeof y!=="object"||!namesAllowed.includes(y.lane))||
@@ -206,6 +208,10 @@ function verifyRecoveryOutput(c,r,n,run,j,log){
  }
  const benign=["DEFER_TARGET_ALREADY_ACTIVE","DEFER_RECENT_PRIMARY_STEP_NOT_DELETION_PROOF","DEFER_OUTSIDE_OR_LATE_POLICY_WINDOW",...(laneOf(c)==="ROLLING_ROOT"&&(c.directTick===true||c.directVerify===true)?["DEFER_RECENT_DIRECT_TICK_NOT_COLLECTION_PROOF"]:[])];
  const review=["DEFER_SEPARATE_LANE_OFF","QUARANTINED_PRIOR_RELAY_RUN_REVIEW","DEFER_NO_CURRENT_MAIN_APPLY_BASELINE_REVIEW","DEFER_NO_CURRENT_MAIN_FULL_RETENTION_APPLY_BASELINE_REVIEW","DEFER_CURRENT_WINDOW_CUSTODY_REVIEW_NO_REPLAY",...(laneOf(c)==="ROLLING_ROOT"&&(c.directTick===true||c.directVerify===true)?["DEFER_DIRECT_PRIOR_ATTEMPT_REVIEW_NO_REPLAY"]:[])];
+ if(x.status==="MAIN_RETENTION_OFF_NO_TARGET_DISPATCH"&&c.uv022MainRetentionOff===true&&laneOf(c)==="PRIMARY_BACKSTOP"){
+  if(x.relayDispatches!==0)HOLD("RECOVERY_PREFLIGHT_SCOPE");
+  return {status:"RELAY_OBSERVED_DEFER_NO_WORK_PROOF",...result};
+ }
  if(benign.includes(x.status))return {status:"RELAY_OBSERVED_DEFER_NO_WORK_PROOF",...result};
  if(review.includes(x.status))return {status:"RELAY_REVIEW_REQUIRED",...result};
  HOLD("RECOVERY_UNKNOWN_DISPOSITION");
@@ -439,7 +445,8 @@ async function main(){
  if(route==="INDEPENDENT_WAKE"&&(!recoveryLayout||!approvedRelayExecutableAtHead(e.P6_RELAY_APPROVED_EXECUTABLE_SHA,e.GITHUB_SHA)))HOLD("AUDIT_INDEPENDENT_EXECUTABLE_PIN");
  const cutover=e.TRAVNR_UV022_CUTOVER_ENABLED==="1";
  if(cutover&&(e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED!=="1"||!sha(e.TRAVNR_UV022_APPROVED_BRANCH_SHA)||route!=="INDEPENDENT_WAKE"))HOLD("AUDIT_UV022_SCOPE");
- const configs=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true,uv022Cutover:cutover}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
+const built=(shadowRecent?shadowRecentConfigs(e):repaired?repairedShadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):shadow?shadowConfigs(e.TRAVNR_SHADOW_RECEIPT,e.GITHUB_SHA):auditLanes(layout).map(l=>({...config(e,mode,l),...(recoveryLayout?{targetPin:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,...(route==="INDEPENDENT_WAKE"?{pin:e.P6_RELAY_APPROVED_EXECUTABLE_SHA,...(l==="ROLLING_ROOT"?{independentWake:true,uv022Cutover:cutover}:{})}:{}),...(l==="ROLLING_ROOT"&&route==="DIRECT_TICK"?{directTick:true}:l==="ROLLING_ROOT"&&route==="DIRECT_VERIFY"?{directVerify:true}:{})}:{})}))).map(c=>({...c,leaseContinuity:e.TRAVNR_LEASE_CONTINUITY_ARMED==="1"&&e.TRAVNR_LEASE_ENV_READY==="1"}));
+ const configs=built.map(c=>({...c,uv022MainRetentionOff:cutover&&e.TRAVNR_UV022_MAIN_RETENTION==="0"}));
  // Use the already checked-out immutable executable, not a new variable or
  // an unverified historical pin. This lower bound is NOT proof of deployment
  // time; later samples must still pass the existing exact run/job pin checks.

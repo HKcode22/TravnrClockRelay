@@ -370,5 +370,9 @@ test("UV022 exact two-lane receipt is attributable without accepting legacy fano
  assert.equal(held.status,"RELAY_INDEPENDENT_WAKE_REVIEW_REQUIRED");
  for(const lanes of [[receipt.lanes[0]],[...receipt.lanes,{lane:"SOURCE_POST",status:"ACK_NOT_COLLECTION_PROOF",runId:201}],[receipt.lanes[0],receipt.lanes[0]]])assert.throws(()=>v({...receipt,lanes}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
  assert.throws(()=>v(receipt,{...q,uv022Cutover:false}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
+ // Main retention off: the branch lane alone is complete; nothing else is.
+ const off={...q,uv022MainRetentionOff:true};
+ assert.equal(v({...receipt,lanes:[receipt.lanes[0]]},off).status,"RELAY_INDEPENDENT_WAKE_ACKS_OBSERVED_NOT_COLLECTION_PROOF");
+ assert.throws(()=>v({...receipt,lanes:[receipt.lanes[1]]},off),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
  assert.throws(()=>v({...receipt,paidAuthorityGranted:true}),/INDEPENDENT_WAKE_RECEIPT_SCOPE/);
 });
