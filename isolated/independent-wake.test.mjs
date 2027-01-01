@@ -463,3 +463,20 @@ test("the branch the relay wakes is a setting, and a bad one holds the wake",asy
  assert.equal(urls.some(u=>u.includes("uv022-clean-restart")),false);
  assert.throws(()=>admitIndependentWake({...e,TRAVNR_UV022_BRANCH:"main"},clock),/SCOPE/);
 });
+
+test("with main retention switched off the relay starts only the production branch",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),
+  TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_UV022_MAIN_RETENTION:"0"};
+ const posts=[],base=fixture(),fetcher=async(url,init)=>{
+  if(url.endsWith("/git/ref/heads/main"))return Response.json({object:{sha:"0".repeat(40)}});
+  if(url.endsWith("/git/ref/heads/phase6b/uv022-clean-restart"))return Response.json({object:{sha:"b".repeat(40)}});
+  if(url.includes("branch=phase6b%2Fuv022-clean-restart"))return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="POST"){posts.push(url);return Response.json({workflow_run_id:567890,
+   run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
+   html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});}
+  return base.fetcher(url,init);
+ };
+ const out=await independentWake(e,{fetcher,now:()=>clock});
+ assert.deepEqual(out.lanes.map(x=>x.lane),["UV022_BRANCH"]);
+ assert.equal(posts.length,1);
+});
