@@ -402,3 +402,43 @@ test("a moved main holds the main retention route, fails the run, and still wake
  assert.deepEqual(seen[0].lanes.map(x=>[x.lane,x.status]),[["UV022_BRANCH","ACK_NOT_COLLECTION_PROOF"],["PRIMARY_RETENTION","TARGET_MAIN_DRIFT_HELD"]]);
  assert.equal(calls.filter(x=>x.method==="POST").length,1);
 });
+
+// Worker runs share the UV022 workflow with the dispatcher (seen live 2026-12-31:
+// every other wake was deferred while a 12-minute worker session ran).
+function uv022Active({jobs,total,jobsFail=false}){
+ const calls=[],branch="b".repeat(40);
+ const fetcher=async(url,init)=>{
+  calls.push({url,method:init.method});
+  const u=new URL(url);
+  if(init.method==="POST"){const id=50000+calls.length;return Response.json({workflow_run_id:id,run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/"+id,html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/"+id});}
+  if(u.pathname.endsWith("/git/ref/heads/main"))return Response.json({object:{sha:target}});
+  if(u.pathname.includes("/git/ref/heads/phase6b/"))return Response.json({object:{sha:branch}});
+  if(u.pathname.endsWith("/jobs")){
+   if(jobsFail)return new Response("no",{status:500});
+   const list=jobs[u.pathname.split("/").at(-2)]??[];
+   return Response.json({total_count:list.length,jobs:list});
+  }
+  if(u.searchParams.get("status")==="in_progress"&&u.pathname.includes("two-login"))
+   return Response.json({total_count:total??Object.keys(jobs).length,workflow_runs:Object.keys(jobs).map(k=>({id:Number(k)}))});
+  return Response.json({total_count:0,workflow_runs:[]});
+ };
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:branch,TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1"};
+ const run=async()=>(await independentWake(e,{fetcher,now:()=>clock})).lanes.find(x=>x.lane==="UV022_BRANCH");
+ return {run,calls};
+}
+const job=(name,status="in_progress")=>({name,status});
+test("running UV022 workers never defer the dispatcher",async()=>{
+ const f=uv022Active({jobs:{"70001":[job("protected-branch-current-later-pre"),job("protected-branch-one-wake-dispatch","completed")],"70002":[job("protected-branch-signed-source-one-get")],"70003":[]}});
+ assert.equal((await f.run()).status,"ACK_NOT_COLLECTION_PROOF");
+});
+test("a running UV022 dispatcher still defers, and an unreadable or oversized list defers",async()=>{
+ for(const [options,status] of [
+  [{jobs:{"70001":[job("protected-branch-one-wake-dispatch")]}},"ACTIVE_DEFERRED"],
+  [{jobs:{"70001":[job("protected-branch-one-wake-dispatch","queued")]}},"ACTIVE_DEFERRED"],
+  [{jobs:{"70001":[]},total:101},"ACTIVE_DEFERRED"],
+  [{jobs:{"70001":[]},jobsFail:true},"ACTIVE_READ_UNAVAILABLE_DEFERRED"]]){
+  const f=uv022Active(options);
+  assert.equal((await f.run()).status,status);
+  assert(!f.calls.some(c=>c.method==="POST"&&c.url.includes("two-login")));
+ }
+});
