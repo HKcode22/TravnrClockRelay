@@ -7,7 +7,9 @@
  * are new scheduler intents, not reruns; target durable admission owns dedup.
  */
 const TARGET="HKcode22/ReplitTranvr", RELAY="HKcode22/TravnrClockRelay";
-const UV022_REF="phase6b/uv022-clean-restart";
+// The production branch is a repository variable, so renaming it needs no code.
+const UV022_DEFAULT_BRANCH="phase6b/uv022-clean-restart";
+const uv022Branch=raw=>raw===undefined||raw===""?UV022_DEFAULT_BRANCH:/^phase6b\/[a-z0-9][a-z0-9-]{2,60}$/.test(raw)?raw:null;
 // G04: registered *manual-only* workflow is the sole UV022 branch target.
 // The older autonomous controller has a native default-main schedule and
 // remains disabled; selecting it would make external Cron dispatch SKIP/HOLD.
@@ -18,7 +20,7 @@ const UV022_WORKFLOW="phase6-private-transport-two-login-readonly-manual.yml";
 // interval, and GitHub already queues each worker lane behind itself.
 const UV022_ROOT_JOB="protected-branch-one-wake-dispatch";
 const uv022Route=Object.freeze({lane:"UV022_BRANCH",workflow:UV022_WORKFLOW,
-  branch:UV022_REF,inputs:Object.freeze({
+  inputs:Object.freeze({
     confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER",
     approved_main_sha:"UV022_BRANCH_ONLY_NO_MAIN_APPROVAL"
   })});
@@ -77,6 +79,7 @@ export function admitIndependentWake(e,clock){
   !["0","1",undefined,""].includes(e.TRAVNR_UV022_CUTOVER_ENABLED)||
   (e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&
    (!sha(e.TRAVNR_UV022_APPROVED_BRANCH_SHA)||
+    !uv022Branch(e.TRAVNR_UV022_BRANCH)||
     e.TRAVNR_UV022_LEGACY_ROUTES_PAUSED!=="1"||
     e.TRAVNR_UV022_APPROVED_BRANCH_SHA===e.GITHUB_SHA||
     ![undefined,"","0","1"].includes(e.TRAVNR_RELAY_FULL_RETENTION_APPROVED)))||
@@ -86,6 +89,7 @@ export function admitIndependentWake(e,clock){
   ["DATABASE_URL","AERODATABOX_API_KEY","AERODATABOX_WEBHOOK_SECRET","RAPIDAPI_KEY","V39_P5_SOURCE_DATABASE_URL","P5_V39_PRE_DATABASE_URL"].some(k=>e[k])||
   e.NODE_TLS_REJECT_UNAUTHORIZED==="0")hold("SCOPE");
  return {targetSha:e.TRAVNR_APPROVED_TARGET_MAIN_SHA,until,
+  uv022Ref:uv022Branch(e.TRAVNR_UV022_BRANCH),
   uv022Sha:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"?e.TRAVNR_UV022_APPROVED_BRANCH_SHA:null,
   fullRetention:e.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&e.TRAVNR_RELAY_FULL_RETENTION_APPROVED==="1"};
 }
@@ -138,7 +142,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  // dispatched. The original independent main PRIMARY_RETENTION continues.
  // This is not proof other main schedulers have been disabled; the
  // owner-side cutover checks them separately before setting the mode.
- const selected=a.uv022Sha?[uv022Route,...(mainDrift?[]:[routes.find(r=>r.lane==="PRIMARY_RETENTION")])]:
+ const selected=a.uv022Sha?[{...uv022Route,branch:a.uv022Ref},...(mainDrift?[]:[routes.find(r=>r.lane==="PRIMARY_RETENTION")])]:
  routes.filter(r=>r.lane==="CONTROLLER_HEARTBEAT"?controllerHeartbeatSlot(start)!==null:r.lane!=="EARLY_DRAW"||(utc.getUTCHours()%4===0&&utc.getUTCMinutes()>=10&&utc.getUTCMinutes()<40));
  // Bound concurrent route groups to two. Each route still performs its own
  // active check immediately before its single POST; shared SOURCE/POST is one lane.
@@ -152,7 +156,7 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
     // POST; retention on pinned main still proceeds in parallel.
     let current;
     try{
-     const response=await request("/git/ref/heads/"+UV022_REF);
+     const response=await request("/git/ref/heads/"+a.uv022Ref);
      current=response.ok?(await response.json())?.object?.sha:null;
     }catch{current=null}
     if(current!==a.uv022Sha){

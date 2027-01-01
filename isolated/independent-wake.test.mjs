@@ -442,3 +442,24 @@ test("a running UV022 dispatcher still defers, and an unreadable or oversized li
   assert(!f.calls.some(c=>c.method==="POST"&&c.url.includes("two-login")));
  }
 });
+
+test("the branch the relay wakes is a setting, and a bad one holds the wake",async()=>{
+ const e={...env,TRAVNR_UV022_CUTOVER_ENABLED:"1",TRAVNR_UV022_APPROVED_BRANCH_SHA:"b".repeat(40),
+  TRAVNR_UV022_LEGACY_ROUTES_PAUSED:"1",TRAVNR_UV022_BRANCH:"phase6b/data-collection"};
+ const urls=[],base=fixture(),fetcher=async(url,init)=>{
+  urls.push(url);
+  if(url.endsWith("/git/ref/heads/phase6b/data-collection"))return Response.json({object:{sha:"b".repeat(40)}});
+  if(url.includes("branch=phase6b%2Fdata-collection"))return Response.json({total_count:0,workflow_runs:[]});
+  if(init.method==="POST"&&url.includes("phase6-private-transport-two-login-readonly-manual.yml/dispatches")){
+   assert.equal(JSON.parse(init.body).ref,"phase6b/data-collection");
+   return Response.json({workflow_run_id:567890,
+    run_url:"https://api.github.com/repos/HKcode22/ReplitTranvr/actions/runs/567890",
+    html_url:"https://github.com/HKcode22/ReplitTranvr/actions/runs/567890"});
+  }
+  return base.fetcher(url,init);
+ };
+ const out=await independentWake(e,{fetcher,now:()=>clock});
+ assert.equal(out.lanes[0].status,"ACK_NOT_COLLECTION_PROOF");
+ assert.equal(urls.some(u=>u.includes("uv022-clean-restart")),false);
+ assert.throws(()=>admitIndependentWake({...e,TRAVNR_UV022_BRANCH:"main"},clock),/SCOPE/);
+});
