@@ -13,6 +13,10 @@ const UV022_REF="phase6b/uv022-clean-restart";
 // remains disabled; selecting it would make external Cron dispatch SKIP/HOLD.
 // No new clock, provider, paid permission, main schedule or repo is created.
 const UV022_WORKFLOW="phase6-private-transport-two-login-readonly-manual.yml";
+// The dispatcher and every worker it starts are runs of that one workflow.
+// Only another dispatcher may defer a wake: a worker session outlasts the wake
+// interval, and GitHub already queues each worker lane behind itself.
+const UV022_ROOT_JOB="protected-branch-one-wake-dispatch";
 const uv022Route=Object.freeze({lane:"UV022_BRANCH",workflow:UV022_WORKFLOW,
   branch:UV022_REF,inputs:Object.freeze({
     confirm:"UV022_BRANCH_ONE_WAKE_NO_PROVIDER",
@@ -103,13 +107,28 @@ export async function independentWake(e,{fetcher=fetch,now=Date.now,emit=()=>{}}
  // create another queued run when a live one is visible. A read outage is
  // local to this lane and automatically clears on the next external pulse.
  const activeStates=["queued","in_progress","waiting","requested","pending"];
+ async function activeRootRun(run){
+  if(!id(run?.id))throw Error("ACTIVE_SHAPE");
+  const x=await request("/actions/runs/"+run.id+"/jobs?per_page=100");
+  if(!x.ok)throw Error("ACTIVE_JOBS_READ");
+  const j=await x.json();
+  if(!Array.isArray(j.jobs)||!Number.isSafeInteger(j.total_count)||j.total_count>j.jobs.length)throw Error("ACTIVE_JOBS_SHAPE");
+  // A run queued behind its own lane has no jobs yet. A dispatcher waiting
+  // that way always has a running dispatcher ahead of it, which is counted.
+  return j.jobs.some(job=>job?.name===UV022_ROOT_JOB&&job.status!=="completed");
+ }
  async function busy(r){
+  const rootOnly=r.lane==="UV022_BRANCH";
   const reads=await Promise.allSettled(activeStates.map(async status=>{
-   const x=await request("/actions/workflows/"+r.workflow+"/runs?branch="+encodeURIComponent(r.branch??"main")+"&status="+status+"&per_page=1");
+   const x=await request("/actions/workflows/"+r.workflow+"/runs?branch="+encodeURIComponent(r.branch??"main")+"&status="+status+"&per_page="+(rootOnly?100:1));
    if(!x.ok)throw Error("ACTIVE_READ");
    const j=await x.json();
    if(!Number.isSafeInteger(j.total_count)||j.total_count<0||!Array.isArray(j.workflow_runs))throw Error("ACTIVE_SHAPE");
-   return j.total_count>0||j.workflow_runs.length>0;
+   if(!rootOnly)return j.total_count>0||j.workflow_runs.length>0;
+   // More active runs than one page holds cannot all be checked.
+   if(j.total_count>100)return true;
+   const roots=await Promise.all(j.workflow_runs.map(activeRootRun));
+   return roots.some(Boolean);
   }));
   if(reads.some(x=>x.status==="fulfilled"&&x.value))return "ACTIVE_DEFERRED";
   return reads.some(x=>x.status==="rejected")?"ACTIVE_READ_UNAVAILABLE_DEFERRED":null;
