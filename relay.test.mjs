@@ -488,3 +488,11 @@ test("relay review window: default 60 days, bounded 60..400, otherwise hold",()=
  assert.equal(reviewWindowMs("130"),130*86400000);assert.equal(reviewWindowMs("400"),400*86400000);
  for(const bad of ["59","401","x","60.5","-90"])assert.throws(()=>reviewWindowMs(bad),/HOLD_EXTERNAL_CLOCK_REVIEW_WINDOW_DAYS/);
 });
+
+test("with main retention off the backstop lane reads only itself and sends nothing",async()=>{
+ const x=f("PRIMARY_BACKSTOP");x.env.TRAVNR_RELAY_MODE="MULTI_LANE";x.env.TRAVNR_RELAY_LANE="PRIMARY_BACKSTOP";
+ x.env.TRAVNR_RELAY_PRIMARY_ENABLED="1";x.env.TRAVNR_RELAY_PRIMARY_SINCE_UTC=x.env.TRAVNR_RELAY_MODE_SINCE_UTC;
+ x.env.TRAVNR_UV022_CUTOVER_ENABLED="1";x.env.TRAVNR_UV022_MAIN_RETENTION="0";
+ const r=await runPulse(x.env,x.opts);
+ assert.equal(r.status,"MAIN_RETENTION_OFF_NO_TARGET_DISPATCH");assert.equal(x.posts(),0);
+});
