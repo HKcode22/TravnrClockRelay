@@ -275,6 +275,10 @@ export async function runPulse(env,{fetcher=fetch,now=Date.now,emit=()=>{},sleep
   if(shadow)return result("EXTERNAL_RECOVERY_LANE_SHADOW_OBSERVED_NO_TARGET_DISPATCH",{...clock,relayDispatches:0});
   const lanePrefix=mode==="PRIMARY_BACKSTOP"?"TRAVNR_RELAY_PRIMARY":"TRAVNR_RELAY_ROLLING";
   if(multi&&env[lanePrefix+"_ENABLED"]!=="1")return result("DEFER_SEPARATE_LANE_OFF",clock);
+  // This lane only ever starts main's deletion. When the production branch does
+  // its own, the clock keeps running and nothing is sent to main.
+  if(mode==="PRIMARY_BACKSTOP"&&env.TRAVNR_UV022_CUTOVER_ENABLED==="1"&&env.TRAVNR_UV022_MAIN_RETENTION==="0")
+   return result("MAIN_RETENTION_OFF_NO_TARGET_DISPATCH",{...clock,relayDispatches:0});
   if(multi&&env.TRAVNR_TARGET_FORWARD_ENV_READY!=="1")HOLD("TARGET_FORWARD_ENV_NOT_COMMISSIONED");
   if(!sha(env.TRAVNR_APPROVED_TARGET_MAIN_SHA)||typeof env.TRAVNR_TARGET_ACTIONS_TOKEN!=="string"||env.TRAVNR_TARGET_ACTIONS_TOKEN.length<16)HOLD("TARGET_CONFIGURATION");
   const since=stamp(multi?env[lanePrefix+"_SINCE_UTC"]:env.TRAVNR_RELAY_MODE_SINCE_UTC);
